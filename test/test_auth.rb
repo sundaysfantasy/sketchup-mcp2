@@ -42,6 +42,21 @@ class TestAuth < Minitest::Test
     assert A.secure_equal?(V::SERVER_PROOF, V::SERVER_PROOF.dup)
   end
 
+  # SketchUp 2021 (Ruby 2.7, openssl 2.1) has no fixed_length_secure_compare.
+  def test_secure_equal_works_without_fixed_length_secure_compare
+    sc = OpenSSL.singleton_class
+    sc.send(:alias_method, :__orig_flsc, :fixed_length_secure_compare)
+    sc.send(:remove_method, :fixed_length_secure_compare)
+    refute OpenSSL.respond_to?(:fixed_length_secure_compare)
+    assert A.secure_equal?(V::SERVER_PROOF, V::SERVER_PROOF.dup)
+    refute A.secure_equal?(V::SERVER_PROOF, V::CLIENT_PROOF)
+    refute A.secure_equal?("abc", "abd")
+    refute A.secure_equal?("ab", "abc")
+  ensure
+    sc.send(:alias_method, :fixed_length_secure_compare, :__orig_flsc)
+    sc.send(:remove_method, :__orig_flsc)
+  end
+
   def test_proof_needs_a_known_role
     assert_raises(ArgumentError) { A.proof(V::TOKEN, "admin", V::CLIENT_NONCE, V::SERVER_NONCE) }
   end

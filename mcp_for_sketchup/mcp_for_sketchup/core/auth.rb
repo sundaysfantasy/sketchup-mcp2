@@ -40,10 +40,27 @@ module MCPforSketchUp
       # Constant time for equal lengths. OpenSSL.fixed_length_secure_compare
       # raises on unequal lengths, so those are false before it is called (a
       # proof's length is no secret).
+      #
+      # SketchUp 2021 ships Ruby 2.7 with the openssl 2.1 extension, which has
+      # no fixed_length_secure_compare (added in openssl 2.2 / Ruby 3.0); the
+      # handshake failed there with NoMethodError. Older hosts get a pure-Ruby
+      # XOR-accumulate compare: every byte pair is visited, no early exit.
       def self.secure_equal?(a, b)
         return false unless a.is_a?(String) && b.is_a?(String)
         return false unless a.bytesize == b.bytesize
-        OpenSSL.fixed_length_secure_compare(a, b)
+        if OpenSSL.respond_to?(:fixed_length_secure_compare)
+          OpenSSL.fixed_length_secure_compare(a, b)
+        else
+          xor_compare(a, b)
+        end
+      end
+
+      # Equal bytesize is the caller's guarantee (secure_equal? checks it).
+      def self.xor_compare(a, b)
+        diff = 0
+        bytesB = b.bytes
+        a.each_byte.with_index { |byteA, i| diff |= byteA ^ bytesB[i] }
+        diff.zero?
       end
     end
   end
