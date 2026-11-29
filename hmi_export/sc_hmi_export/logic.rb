@@ -4,25 +4,85 @@ require 'zlib'
 # randari (fundal negru / alb), scriere PNG. Testata in test/test_hmi_logic.rb.
 module SCHmiExport
   module Logic
-    NAME_RE = /\AHMI_([A-Za-z]+)(\d*)\z/
-
-    # Starile pe tip de obiect. Culoare nil = materialele originale ale modelului.
-    STATES = {
-      "P" => [["stop", nil], ["run", "#2ecc40"], ["fault", "#ff4136"]],
-    }.freeze
-    DEFAULT_STATES = [["ok", nil], ["alarm", "#ff4136"]].freeze
-
     OUTPUT_ROOT = "C:/Claude"
+    CONFIG_PATH = "C:/Claude/HMI/hmi_export.json"
+
+    # Setarile implicite; fisierul de configurare le suprascrie cheie cu cheie.
+    # culoare null = materialele originale ale modelului.
+    DEFAULT_CONFIG = {
+      "scena" => "HMI",
+      "latime" => 1536,
+      "inaltime" => 864,
+      "folder" => "C:/Claude/HMI/{model}",
+      "prefix" => "HMI_",
+      "fundal_transparent" => true,
+      "margine_px" => 2,
+      "stari" => {
+        "P" => [
+          { "nume" => "stop", "culoare" => nil },
+          { "nume" => "run", "culoare" => "#2ecc40" },
+          { "nume" => "fault", "culoare" => "#ff4136" },
+        ],
+        "implicit" => [
+          { "nume" => "ok", "culoare" => nil },
+          { "nume" => "alarm", "culoare" => "#ff4136" },
+        ],
+      },
+    }.freeze
+
+    COLOR_RE = /\A#[0-9a-fA-F]{6}\z/
+
+    # Combina fisierul cu valorile implicite si verifica tot; intoarce [config, erori].
+    def self.merge_config(user)
+      user = {} unless user.is_a?(Hash)
+      cfg = DEFAULT_CONFIG.merge(user)
+      errors = []
+      %w[latime inaltime].each do |k|
+        errors << "#{k} trebuie sa fie intreg intre 64 si 8192" unless cfg[k].is_a?(Integer) && cfg[k].between?(64, 8192)
+      end
+      errors << "margine_px trebuie sa fie intreg intre 0 si 50" unless cfg["margine_px"].is_a?(Integer) && cfg["margine_px"].between?(0, 50)
+      errors << "prefix trebuie sa fie text nevid, doar litere, cifre si _" unless cfg["prefix"].is_a?(String) && cfg["prefix"].match?(/\A[A-Za-z0-9_]+\z/)
+      errors << "fundal_transparent trebuie sa fie true sau false" unless [true, false].include?(cfg["fundal_transparent"])
+      errors << "scena trebuie sa fie text" unless cfg["scena"].is_a?(String)
+      errors << "folder trebuie sa fie text" unless cfg["folder"].is_a?(String)
+      stari = cfg["stari"]
+      if !stari.is_a?(Hash) || !stari["implicit"].is_a?(Array)
+        errors << "stari trebuie sa aiba cel putin lista \"implicit\""
+      else
+        stari.each do |tip, lista|
+          unless lista.is_a?(Array) && !lista.empty?
+            errors << "stari.#{tip}: lista goala sau gresita"
+            next
+          end
+          nume = []
+          lista.each do |st|
+            n = st.is_a?(Hash) ? st["nume"] : nil
+            c = st.is_a?(Hash) ? st["culoare"] : :lipsa
+            errors << "stari.#{tip}: nume de stare gresit #{n.inspect}" unless n.is_a?(String) && n.match?(/\A[A-Za-z0-9_\-]+\z/)
+            errors << "stari.#{tip}.#{n}: culoare gresita #{c.inspect} (#rrggbb sau null)" unless c.nil? || (c.is_a?(String) && c.match?(COLOR_RE))
+            nume << n
+          end
+          errors << "stari.#{tip}: nume de stare duplicate" if nume.uniq.size != nume.size
+        end
+      end
+      [cfg, errors]
+    end
 
     # "HMI_P01" -> {tag: "P01", type: "P"}; orice alt nume -> nil.
-    def self.parse_name(name)
-      m = NAME_RE.match(name.to_s.strip)
+    def self.parse_name(name, prefix = "HMI_")
+      m = /\A#{Regexp.escape(prefix)}([A-Za-z]+)(\d*)\z/.match(name.to_s.strip)
       return nil unless m
       { tag: "#{m[1].upcase}#{m[2]}", type: m[1].upcase }
     end
 
-    def self.states_for(type)
-      STATES.fetch(type, DEFAULT_STATES)
+    # [[nume, culoare|nil], ...] pentru tipul dat (cheia tipului fara majuscule).
+    def self.states_for(type, stari = DEFAULT_CONFIG["stari"])
+      key = stari.keys.find { |k| k.to_s.upcase == type.to_s.upcase } || "implicit"
+      stari[key].map { |st| [st["nume"], st["culoare"]] }
+    end
+
+    def self.output_dir(pattern, model_title)
+      pattern.to_s.gsub("{model}", safe_file_name(model_title.to_s.empty? ? "model" : model_title))
     end
 
     def self.normalize_path(path)

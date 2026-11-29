@@ -16,6 +16,38 @@ class TestHmiLogic < Minitest::Test
   def test_states
     assert_equal %w[stop run fault], L.states_for("P").map(&:first)
     assert_equal %w[ok alarm], L.states_for("FT").map(&:first)
+    stari = { "v" => [{ "nume" => "open", "culoare" => "#00ff00" }], "implicit" => [{ "nume" => "x", "culoare" => nil }] }
+    assert_equal [["open", "#00ff00"]], L.states_for("V", stari)
+    assert_equal [["x", nil]], L.states_for("P", stari)
+  end
+
+  def test_prefix
+    assert_equal({ tag: "P01", type: "P" }, L.parse_name("SC_P01", "SC_"))
+    assert_nil L.parse_name("HMI_P01", "SC_")
+  end
+
+  def test_config_defaults_and_override
+    cfg, errors = L.merge_config({ "latime" => 1200 })
+    assert_empty errors
+    assert_equal 1200, cfg["latime"]
+    assert_equal 864, cfg["inaltime"]
+    assert_equal true, cfg["fundal_transparent"]
+  end
+
+  def test_config_errors
+    _, errors = L.merge_config({ "latime" => "mare", "prefix" => "", "fundal_transparent" => "da",
+                                 "stari" => { "implicit" => [{ "nume" => "ok", "culoare" => "rosu" }, { "nume" => "ok", "culoare" => nil }] } })
+    assert_equal 5, errors.size, errors.inspect
+    _, errors = L.merge_config({ "stari" => { "P" => [] } })
+    assert_equal 1, errors.size
+  end
+
+  def test_default_config_is_valid_json_roundtrip
+    require "json"
+    cfg, errors = L.merge_config(JSON.parse(JSON.generate(L::DEFAULT_CONFIG)))
+    assert_empty errors
+    assert_equal "C:/Claude/HMI/parlament_v2", L.output_dir(cfg["folder"], "parlament_v2")
+    assert_equal "C:/Claude/HMI/model", L.output_dir(cfg["folder"], "")
   end
 
   def test_allowed_output

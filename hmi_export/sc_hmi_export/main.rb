@@ -1,27 +1,51 @@
 require 'fileutils'
+require 'json'
 require_relative 'logic'
 
 module SCHmiExport
-  PREFS = "SCHmiExport".freeze
   TMP_MATERIAL = "HMI_tmp_state".freeze
-  # Optiuni de randare schimbate doar pentru imaginile obiectelor.
-  OBJECT_RO = {
+  # Optiuni de randare schimbate pentru imaginile cu fundal eliminat.
+  CUTOUT_RO = {
     "DrawHorizon" => false, "DrawGround" => false,
     "DrawHidden" => false, "DrawHiddenGeometry" => false, "DrawHiddenObjects" => false,
     "DisplayFog" => false, "DisplayWatermarks" => false,
   }.freeze
-  SAVED_RO_KEYS = (OBJECT_RO.keys + ["BackgroundColor"]).freeze
+  SAVED_RO_KEYS = (CUTOUT_RO.keys + ["BackgroundColor"]).freeze
 
-  # Obiectele HMI: grupuri / componente cu numele de instanta HMI_<tip><nr>,
+  # ---------- configurare ----------
+
+  def self.load_config
+    path = Logic::CONFIG_PATH
+    unless File.exist?(path)
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, JSON.pretty_generate(Logic::DEFAULT_CONFIG))
+    end
+    user = JSON.parse(File.read(path, encoding: "UTF-8"))
+    cfg, errors = Logic.merge_config(user)
+    raise "Erori in #{path}:\n- #{errors.join("\n- ")}" unless errors.empty?
+    cfg
+  rescue JSON::ParserError => e
+    raise "#{path} nu e JSON valid: #{e.message.lines.first}"
+  end
+
+  def self.save_config_values(values)
+    path = Logic::CONFIG_PATH
+    user = File.exist?(path) ? JSON.parse(File.read(path, encoding: "UTF-8")) : {}
+    File.write(path, JSON.pretty_generate(user.merge(values)))
+  end
+
+  # ---------- model ----------
+
+  # Obiectele HMI: grupuri / componente cu numele de instanta <prefix><tip><nr>,
   # la orice adancime. path = instantele de la radacina pana la obiect inclusiv.
-  def self.find_targets(entities, path, out)
+  def self.find_targets(entities, path, out, prefix)
     entities.each do |e|
       next unless e.is_a?(Sketchup::Group) || e.is_a?(Sketchup::ComponentInstance)
-      info = Logic.parse_name(e.name)
+      info = Logic.parse_name(e.name, prefix)
       if info
         out << { inst: e, path: path + [e], tag: info[:tag], type: info[:type] }
       else
-        find_targets(e.definition.entities, path + [e], out)
+        find_targets(e.definition.entities, path + [e], out, prefix)
       end
     end
     out
@@ -55,13 +79,13 @@ module SCHmiExport
     values.each { |k, v| ro[k] = v }
   end
 
-  # Ascunde tot ce nu e pe drumul spre obiect (doar in operatia anulata dupa).
+  # Ascunde tot ce nu e pe drumul spre obiect.
   def self.hide_others(model, path)
     ents = model.entities
     path.each do |inst|
       ents.each do |e|
         next if e == inst
-        e.hidden = true if e.respond_to?(:hidden=) && e.is_a?(Sketchup::Drawingelement)
+        e.hidden = true if e.is_a?(Sketchup::Drawingelement)
       end
       ents = inst.definition.entities
     end
@@ -89,25 +113,53 @@ module SCHmiExport
     end
   end
 
-  def self.write(view, file, width, height, transparent)
+  def self.write(view, file, width, height)
     ok = view.write_image(filename: file, width: width, height: height,
-                          antialias: true, transparent: transparent, compression: 1.0)
+                          antialias: true, transparent: false, compression: 1.0)
     raise "write_image a esuat pentru #{file}" unless ok
   end
 
-  def self.export(scene_name, width, height, out_dir)
-    raise "Folderul trebuie sa fie sub C:\\Claude (ai dat: #{out_dir})" unless Logic.allowed_output?(out_dir)
+  # Randeaza ce lasa blocul vizibil, o data pe negru si o data pe alb, intr-o
+  # operatie anulata dupa fiecare randare (modelul ramane neschimbat).
+  # Intoarce {black: Bmp, white: Bmp}.
+  def self.render_cutout(model, view, ro, saved_ro, base, width, height, label)
+    pair = {}
+    [[:black, "#000000"], [:white, "#ffffff"]].each do |bgName, bgColor|
+      file = "#{base}_#{bgName}.bmp"
+      model.start_operation(label, true)
+      begin
+        yield
+        apply_ro(ro, CUTOUT_RO)
+        ro["BackgroundColor"] = Sketchup::Color.new(bgColor)
+        write(view, file, width, height)
+      ensure
+        model.abort_operation
+        apply_ro(ro, saved_ro)
+      end
+      pair[bgName] = Logic.read_bmp(file)
+    end
+    pair
+  end
+
+  # ---------- export ----------
+
+  def self.export(cfg)
     model = Sketchup.active_model
     view = model.active_view
     ro = model.rendering_options
-    targets = find_targets(model.entities, [], [])
-    raise "Nu am gasit obiecte HMI. Numele de instanta trebuie sa fie de forma HMI_P01, HMI_FT01 (Entity Info -> Instance)." if targets.empty?
+    width = cfg["latime"]
+    height = cfg["inaltime"]
+    outDir = Logic.output_dir(cfg["folder"], model.title)
+    raise "Folderul trebuie sa fie sub C:\\Claude (ai dat: #{outDir})" unless Logic.allowed_output?(outDir)
+
+    targets = find_targets(model.entities, [], [], cfg["prefix"])
+    raise "Nu am gasit obiecte cu numele de instanta #{cfg['prefix']}<tip><nr> (ex. #{cfg['prefix']}P01). Se seteaza in Entity Info -> Instance." if targets.empty?
     tags = targets.map { |t| t[:tag] }
     dups = tags.select { |t| tags.count(t) > 1 }.uniq
     raise "Nume HMI duplicate: #{dups.join(', ')}" unless dups.empty?
 
-    FileUtils.mkdir_p(out_dir)
-    tmp = File.join(out_dir, "_tmp")
+    FileUtils.mkdir_p(outDir)
+    tmp = File.join(outDir, "_tmp")
     FileUtils.mkdir_p(tmp)
 
     savedCam = save_camera(view)
@@ -115,42 +167,38 @@ module SCHmiExport
     rows = []
     log = []
     begin
-      page = model.pages[scene_name]
+      page = model.pages[cfg["scena"]]
       if page
         view.camera = page.camera
       else
-        log << "Scena '#{scene_name}' nu exista; am folosit camera curenta."
+        log << "Scena '#{cfg['scena']}' nu exista; am folosit camera curenta."
       end
 
-      # Fundal: toate obiectele HMI ascunse, cer si sol ca in stilul curent.
-      model.start_operation("HMI fundal", true)
-      begin
-        targets.each { |t| t[:inst].hidden = true }
-        write(view, File.join(out_dir, "BG.png"), width, height, false)
-      ensure
-        model.abort_operation
+      # Fundal: obiectele HMI ascunse, cadru intreg.
+      hideTargets = -> { targets.each { |t| t[:inst].hidden = true } }
+      bgFile = File.join(outDir, "BG.png")
+      if cfg["fundal_transparent"]
+        pair = render_cutout(model, view, ro, savedRo, File.join(tmp, "BG"), width, height, "HMI fundal") { hideTargets.call }
+        full = [0, 0, width - 1, height - 1]
+        File.binwrite(bgFile, Logic.encode_png(width, height, Logic.compose_rgba(pair[:black], pair[:white], full)))
+      else
+        model.start_operation("HMI fundal", true)
+        begin
+          hideTargets.call
+          write(view, bgFile, width, height)
+        ensure
+          model.abort_operation
+        end
       end
 
       targets.each do |t|
         renders = {}
         box = nil
-        Logic.states_for(t[:type]).each do |state, color|
+        Logic.states_for(t[:type], cfg["stari"]).each do |state, color|
           base = File.join(tmp, Logic.safe_file_name("#{t[:tag]}_#{state}"))
-          pair = {}
-          [[:black, "#000000"], [:white, "#ffffff"]].each do |bgName, bgColor|
-            file = "#{base}_#{bgName}.bmp"
-            model.start_operation("HMI #{t[:tag]} #{state}", true)
-            begin
-              hide_others(model, t[:path])
-              paint(model, t[:inst], color) if color
-              apply_ro(ro, OBJECT_RO)
-              ro["BackgroundColor"] = Sketchup::Color.new(bgColor)
-              write(view, file, width, height, false)
-            ensure
-              model.abort_operation
-              apply_ro(ro, savedRo)
-            end
-            pair[bgName] = Logic.read_bmp(file)
+          pair = render_cutout(model, view, ro, savedRo, base, width, height, "HMI #{t[:tag]} #{state}") do
+            hide_others(model, t[:path])
+            paint(model, t[:inst], color) if color
           end
           renders[state] = pair
           box = Logic.union_box(box, Logic.object_bbox(pair[:black], pair[:white]))
@@ -162,49 +210,41 @@ module SCHmiExport
         if box == [0, 0, width - 1, height - 1]
           log << "#{t[:tag]}: obiectul ocupa tot cadrul; probabil fundalul nu s-a putut elimina."
         end
-        box = Logic.pad_box(box, 2, width, height)
+        box = Logic.pad_box(box, cfg["margine_px"], width, height)
         w = box[2] - box[0] + 1
         h = box[3] - box[1] + 1
-        renders.each do |state, pair|
+        renders.each do |state, pr|
           name = "#{Logic.safe_file_name("#{t[:tag]}_#{state}")}.png"
-          png = Logic.encode_png(w, h, Logic.compose_rgba(pair[:black], pair[:white], box))
-          File.binwrite(File.join(out_dir, name), png)
+          File.binwrite(File.join(outDir, name), Logic.encode_png(w, h, Logic.compose_rgba(pr[:black], pr[:white], box)))
           rows << { tag: t[:tag], state: state, file: name, x: box[0], y: box[1], w: w, h: h }
         end
       end
 
-      File.write(File.join(out_dir, "pozitii.csv"), Logic.csv_lines(rows).join("\r\n") + "\r\n")
+      File.write(File.join(outDir, "pozitii.csv"), Logic.csv_lines(rows).join("\r\n") + "\r\n")
     ensure
       restore_camera(view, savedCam)
       apply_ro(ro, savedRo)
       FileUtils.rm_rf(tmp)
     end
-    { files: rows.size + 1, objects: rows.map { |r| r[:tag] }.uniq.size, log: log }
+    { dir: outDir, files: rows.size + 1, objects: rows.map { |r| r[:tag] }.uniq.size, log: log }
   end
 
+  # ---------- meniu ----------
+
   def self.run_dialog
-    model = Sketchup.active_model
-    title = model.title.to_s.empty? ? "model" : model.title
-    defaults = [
-      Sketchup.read_default(PREFS, "scene", "HMI"),
-      Sketchup.read_default(PREFS, "width", 1536),
-      Sketchup.read_default(PREFS, "height", 864),
-      File.join(Logic::OUTPUT_ROOT, "HMI", Logic.safe_file_name(title)).tr("/", "\\"),
-    ]
-    input = UI.inputbox(["Scena (camera)", "Latime px", "Inaltime px", "Folder iesire"], defaults, "HMI Export")
+    cfg = load_config
+    input = UI.inputbox(["Scena (camera)", "Latime px", "Inaltime px"],
+                        [cfg["scena"], cfg["latime"], cfg["inaltime"]], "HMI Export")
     return unless input
-    scene, w, h, dir = input
-    w = w.to_i
-    h = h.to_i
-    unless w.between?(64, 8192) && h.between?(64, 8192)
-      UI.messagebox("Latimea si inaltimea trebuie sa fie intre 64 si 8192.")
+    values = { "scena" => input[0].to_s, "latime" => input[1].to_i, "inaltime" => input[2].to_i }
+    cfg, errors = Logic.merge_config(cfg.merge(values))
+    unless errors.empty?
+      UI.messagebox(errors.join("\n"))
       return
     end
-    Sketchup.write_default(PREFS, "scene", scene)
-    Sketchup.write_default(PREFS, "width", w)
-    Sketchup.write_default(PREFS, "height", h)
-    res = export(scene, w, h, dir)
-    msg = "Gata: #{res[:objects]} obiecte, #{res[:files]} imagini in\n#{dir}"
+    save_config_values(values)
+    res = export(cfg)
+    msg = "Gata: #{res[:objects]} obiecte, #{res[:files]} imagini in\n#{res[:dir]}"
     msg += "\n\n" + res[:log].join("\n") unless res[:log].empty?
     UI.messagebox(msg)
   rescue StandardError => e
@@ -212,8 +252,17 @@ module SCHmiExport
     puts "[HMI Export] #{e.class}: #{e.message}\n#{e.backtrace.first(5).join("\n")}"
   end
 
+  def self.open_config
+    load_config
+    system(%(start "" notepad.exe "#{Logic::CONFIG_PATH.tr('/', '\\')}"))
+  rescue StandardError => e
+    UI.messagebox("HMI Export: #{e.message}")
+  end
+
   unless file_loaded?(__FILE__)
-    UI.menu("Plugins").add_item("HMI Export...") { run_dialog }
+    menu = UI.menu("Plugins").add_submenu("HMI Export")
+    menu.add_item("Export...") { run_dialog }
+    menu.add_item("Setari (hmi_export.json)") { open_config }
     file_loaded(__FILE__)
   end
 end
