@@ -6,7 +6,9 @@ Exporta imagini PNG pentru ecrane HMI 3D (EasyBuilder): un fundal si cate o imag
 
 1. Obiectele HMI sunt grupuri sau componente cu numele de instanta `HMI_<tip><nr>` (Entity Info -> Instance), de exemplu `HMI_P01`, `HMI_FT02`. Tipul (`P`, `FT` ...) alege lista de stari.
 2. Camera vine din scena setata in configurare (implicit `HMI`); daca scena lipseste, se foloseste camera curenta.
-3. Extensions -> HMI Export -> Export (cu setarile salvate) sau Setari... (fereastra cu toate setarile si butonul Salveaza si exporta).
+3. Extensions -> HMI Export -> Export (deschide fereastra si porneste exportul cu setarile salvate) sau Setari... (fereastra cu toate setarile si butonul Salveaza si exporta).
+
+Exportul ruleaza pe pasi (randare / decupare pe fiecare obiect si stare), cu bara de progres si buton Opreste in fereastra. Nu modifica modelul cat ruleaza.
 
 Modelul nu se modifica: ascunderea si recolorarea se fac in operatii anulate imediat dupa fiecare randare.
 
