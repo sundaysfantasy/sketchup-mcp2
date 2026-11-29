@@ -28,12 +28,6 @@ module SCHmiExport
     raise "#{path} nu e JSON valid: #{e.message.lines.first}"
   end
 
-  def self.save_config_values(values)
-    path = Logic::CONFIG_PATH
-    user = File.exist?(path) ? JSON.parse(File.read(path, encoding: "UTF-8")) : {}
-    File.write(path, JSON.pretty_generate(user.merge(values)))
-  end
-
   # ---------- model ----------
 
   # Obiectele HMI: grupuri / componente cu numele de instanta <prefix><tip><nr>,
@@ -162,11 +156,27 @@ module SCHmiExport
     tmp = File.join(outDir, "_tmp")
     FileUtils.mkdir_p(tmp)
 
+    styles = model.styles
+    origStyle = styles.selected_style
+    exportStyle = nil
+    unless cfg["stil"].empty?
+      exportStyle = styles[cfg["stil"]]
+      raise "Stilul '#{cfg['stil']}' nu exista in model" unless exportStyle
+    end
     savedCam = save_camera(view)
-    savedRo = save_ro(ro, SAVED_RO_KEYS)
     rows = []
     log = []
+    savedRo = nil
     begin
+      if exportStyle && exportStyle != origStyle
+        # Modificarile nesalvate din stilul curent s-ar pierde la schimbare.
+        if styles.active_style_changed
+          styles.update_selected_style
+          log << "Modificarile din stilul '#{origStyle.name}' au fost salvate in stil inainte de export."
+        end
+        styles.selected_style = exportStyle
+      end
+      savedRo = save_ro(ro, SAVED_RO_KEYS)
       page = model.pages[cfg["scena"]]
       if page
         view.camera = page.camera
@@ -241,47 +251,87 @@ module SCHmiExport
 
       File.write(File.join(outDir, "pozitii.csv"), Logic.csv_lines(rows).join("\r\n") + "\r\n")
     ensure
+      apply_ro(ro, savedRo) if savedRo
+      styles.selected_style = origStyle if styles.selected_style != origStyle
       restore_camera(view, savedCam)
-      apply_ro(ro, savedRo)
       FileUtils.rm_rf(tmp)
     end
     { dir: outDir, files: rows.size + 1, objects: rows.map { |r| r[:tag] }.uniq.size, log: log }
   end
 
-  # ---------- meniu ----------
+  # ---------- meniu si fereastra ----------
 
-  def self.run_dialog
-    cfg = load_config
-    input = UI.inputbox(["Scena (camera)", "Latime px", "Inaltime px"],
-                        [cfg["scena"], cfg["latime"], cfg["inaltime"]], "HMI Export")
-    return unless input
-    values = { "scena" => input[0].to_s, "latime" => input[1].to_i, "inaltime" => input[2].to_i }
-    cfg, errors = Logic.merge_config(cfg.merge(values))
-    unless errors.empty?
-      UI.messagebox(errors.join("\n"))
-      return
-    end
-    save_config_values(values)
-    res = export(cfg)
+  def self.result_message(res)
     msg = "Gata: #{res[:objects]} obiecte, #{res[:files]} imagini in\n#{res[:dir]}"
     msg += "\n\n" + res[:log].join("\n") unless res[:log].empty?
-    UI.messagebox(msg)
+    msg
+  end
+
+  def self.run_export
+    res = export(load_config)
+    UI.messagebox(result_message(res))
   rescue StandardError => e
     UI.messagebox("HMI Export: #{e.message}")
     puts "[HMI Export] #{e.class}: #{e.message}\n#{e.backtrace.first(5).join("\n")}"
   end
 
-  def self.open_config
-    load_config
-    system(%(start "" notepad.exe "#{Logic::CONFIG_PATH.tr('/', '\\')}"))
-  rescue StandardError => e
-    UI.messagebox("HMI Export: #{e.message}")
+  def self.dialog_data(cfg)
+    model = Sketchup.active_model
+    data = cfg.reject { |k, _| k == "stari" }.merge("rows" => Logic.stari_to_rows(cfg["stari"]))
+    [data, model.pages.map(&:name), model.styles.map(&:name)]
+  end
+
+  def self.js_message(dialog, text, cls)
+    dialog.execute_script("message(#{JSON.generate(text)}, #{JSON.generate(cls)})")
+  end
+
+  def self.show_settings
+    if @dialog&.visible?
+      @dialog.bring_to_front
+      return
+    end
+    @dialog = UI::HtmlDialog.new(dialog_title: "HMI Export - setari", preferences_key: "SCHmiExport.settings",
+                                 width: 620, height: 720, resizable: true, style: UI::HtmlDialog::STYLE_DIALOG)
+    @dialog.set_file(File.join(__dir__, "settings.html"))
+    @dialog.add_action_callback("ready") do |_ctx|
+      begin
+        cfg = load_config
+      rescue StandardError => e
+        js_message(@dialog, "#{e.message}\nAm incarcat valorile implicite.", "err")
+        cfg = Logic::DEFAULT_CONFIG
+      end
+      args = dialog_data(cfg).map { |a| JSON.generate(a) }.join(", ")
+      @dialog.execute_script("load(#{args})")
+    end
+    @dialog.add_action_callback("submit") do |_ctx, action, json|
+      begin
+        data = JSON.parse(json)
+        values = data.reject { |k, _| k == "rows" }.merge("stari" => Logic.rows_to_stari(data["rows"] || []))
+        cfg, errors = Logic.merge_config(values)
+        if errors.empty?
+          FileUtils.mkdir_p(File.dirname(Logic::CONFIG_PATH))
+          File.write(Logic::CONFIG_PATH, JSON.pretty_generate(cfg))
+          if action == "export"
+            js_message(@dialog, result_message(export(cfg)), "ok")
+          else
+            js_message(@dialog, "Salvat.", "ok")
+          end
+        else
+          js_message(@dialog, "Nu am salvat:\n- #{errors.join("\n- ")}", "err")
+        end
+      rescue StandardError => e
+        js_message(@dialog, "Eroare: #{e.message}", "err")
+        puts "[HMI Export] #{e.class}: #{e.message}\n#{e.backtrace.first(5).join("\n")}"
+      end
+    end
+    @dialog.add_action_callback("close") { |_ctx| @dialog.close }
+    @dialog.show
   end
 
   unless file_loaded?(__FILE__)
     menu = UI.menu("Plugins").add_submenu("HMI Export")
-    menu.add_item("Export...") { run_dialog }
-    menu.add_item("Setari (hmi_export.json)") { open_config }
+    menu.add_item("Export") { run_export }
+    menu.add_item("Setari...") { show_settings }
     file_loaded(__FILE__)
   end
 end

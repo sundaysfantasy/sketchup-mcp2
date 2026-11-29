@@ -18,6 +18,7 @@ module SCHmiExport
       "fundal_transparent" => true,
       "margine_px" => 2,
       "supersampling" => 2,
+      "stil" => "",
       "stari" => {
         "P" => [
           { "nume" => "stop", "culoare" => nil },
@@ -50,6 +51,7 @@ module SCHmiExport
       errors << "prefix trebuie sa fie text nevid, doar litere, cifre si _" unless cfg["prefix"].is_a?(String) && cfg["prefix"].match?(/\A[A-Za-z0-9_]+\z/)
       errors << "fundal_transparent trebuie sa fie true sau false" unless [true, false].include?(cfg["fundal_transparent"])
       errors << "scena trebuie sa fie text" unless cfg["scena"].is_a?(String)
+      errors << "stil trebuie sa fie text (gol = stilul curent)" unless cfg["stil"].is_a?(String)
       errors << "folder trebuie sa fie text" unless cfg["folder"].is_a?(String)
       stari = cfg["stari"]
       if !stari.is_a?(Hash) || !stari["implicit"].is_a?(Array)
@@ -85,6 +87,24 @@ module SCHmiExport
     def self.states_for(type, stari = DEFAULT_CONFIG["stari"])
       key = stari.keys.find { |k| k.to_s.upcase == type.to_s.upcase } || "implicit"
       stari[key].map { |st| [st["nume"], st["culoare"]] }
+    end
+
+    # Pentru tabelul din fereastra: stari -> randuri [{tip, nume, culoare}] si inapoi.
+    def self.stari_to_rows(stari)
+      stari.flat_map { |tip, lista| lista.map { |st| { "tip" => tip, "nume" => st["nume"], "culoare" => st["culoare"] } } }
+    end
+
+    def self.rows_to_stari(rows)
+      out = {}
+      rows.each do |r|
+        tip = r["tip"].to_s.strip
+        tip = tip.upcase unless tip.casecmp("implicit").zero?
+        tip = "implicit" if tip.casecmp("implicit").zero?
+        c = r["culoare"]
+        c = nil if c.is_a?(String) && c.strip.empty?
+        (out[tip] ||= []) << { "nume" => r["nume"].to_s.strip, "culoare" => c }
+      end
+      out
     end
 
     def self.output_dir(pattern, model_title)

@@ -6,7 +6,7 @@ Exporta imagini PNG pentru ecrane HMI 3D (EasyBuilder): un fundal si cate o imag
 
 1. Obiectele HMI sunt grupuri sau componente cu numele de instanta `HMI_<tip><nr>` (Entity Info -> Instance), de exemplu `HMI_P01`, `HMI_FT02`. Tipul (`P`, `FT` ...) alege lista de stari.
 2. Camera vine din scena setata in configurare (implicit `HMI`); daca scena lipseste, se foloseste camera curenta.
-3. Extensions -> HMI Export -> Export...
+3. Extensions -> HMI Export -> Export (cu setarile salvate) sau Setari... (fereastra cu toate setarile si butonul Salveaza si exporta).
 
 Modelul nu se modifica: ascunderea si recolorarea se fac in operatii anulate imediat dupa fiecare randare.
 
@@ -18,7 +18,7 @@ Modelul nu se modifica: ascunderea si recolorarea se fac in operatii anulate ime
 
 ## Configurare
 
-`C:\Claude\HMI\hmi_export.json`, creat la prima rulare (Extensions -> HMI Export -> Setari). Cheile lipsa iau valoarea implicita.
+Setarile se editeaza din fereastra Extensions -> HMI Export -> Setari... si se salveaza in `C:\Claude\HMI\hmi_export.json`. Cheile lipsa iau valoarea implicita.
 
 | Cheie | Implicit | Ce face |
 |---|---|---|
@@ -28,6 +28,7 @@ Modelul nu se modifica: ascunderea si recolorarea se fac in operatii anulate ime
 | `prefix` | `HMI_` | prefixul numelui de instanta |
 | `fundal_transparent` | `true` | cer si culoarea de fundal eliminate din `BG.png` |
 | `margine_px` | 2 | margine in jurul fiecarui obiect decupat |
+| `stil` | gol | stil SketchUp folosit doar la export (gol = stilul curent); stilul initial se pune la loc dupa export |
 | `supersampling` | 2 | randare la 1-4 ori rezolutia si micsorare: linii mai subtiri, margini mai fine, export mai lent |
 | `stari` | vezi mai jos | stari pe tip; `culoare: null` = culorile din model |
 

@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { font: 13px "Segoe UI", sans-serif; margin: 12px; color: #222; }
+  h3 { margin: 14px 0 6px; font-size: 13px; }
+  .grid { display: grid; grid-template-columns: 170px 1fr; gap: 6px 10px; align-items: center; }
+  input[type=text], input[type=number], select { width: 100%; box-sizing: border-box; padding: 3px; }
+  .hint { color: #777; font-size: 11px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid #ddd; padding: 3px 4px; text-align: left; }
+  td input[type=text] { width: 100%; }
+  .buttons { margin-top: 14px; display: flex; gap: 8px; }
+  button { padding: 5px 14px; }
+  #msg { margin-top: 10px; white-space: pre-wrap; }
+  .err { color: #b00; }
+  .ok { color: #070; }
+</style>
+</head>
+<body>
+<div class="grid">
+  <label>Scena (camera)</label>
+  <select id="scena"></select>
+  <label>Latime x inaltime (px)</label>
+  <div style="display:flex; gap:6px"><input type="number" id="latime"> <input type="number" id="inaltime"></div>
+  <label>Supersampling</label>
+  <select id="supersampling"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+  <label>Stil la export</label>
+  <select id="stil"></select>
+  <label>Fundal transparent</label>
+  <input type="checkbox" id="fundal_transparent" style="justify-self:start">
+  <label>Margine obiect (px)</label>
+  <input type="number" id="margine_px">
+  <label>Prefix nume obiecte</label>
+  <input type="text" id="prefix">
+  <label>Folder iesire</label>
+  <div><input type="text" id="folder"><div class="hint">{model} = numele fisierului .skp; trebuie sa fie sub C:\Claude</div></div>
+</div>
+
+<h3>Stari pe tip de obiect</h3>
+<div class="hint">Tip = literele din nume (HMI_<b>P</b>01). "implicit" se foloseste pentru tipurile fara rand propriu. Fara bifa la culoare = culorile din model.</div>
+<table>
+  <thead><tr><th style="width:80px">Tip</th><th>Stare</th><th style="width:150px">Culoare</th><th style="width:30px"></th></tr></thead>
+  <tbody id="stari"></tbody>
+</table>
+<button onclick="addRow({tip:'', nume:'', culoare:null})" style="margin-top:6px">+ Stare</button>
+
+<div class="buttons">
+  <button onclick="send('save')">Salveaza</button>
+  <button onclick="send('export')"><b>Salveaza si exporta</b></button>
+  <button onclick="sketchup.close()">Inchide</button>
+</div>
+<div id="msg"></div>
+
+<script>
+function opt(sel, value, text) {
+  var o = document.createElement('option'); o.value = value; o.textContent = text; sel.appendChild(o);
+}
+function addRow(r) {
+  var tr = document.createElement('tr');
+  var has = !!r.culoare;
+  tr.innerHTML =
+    '<td><input type="text" class="tip"></td>' +
+    '<td><input type="text" class="nume"></td>' +
+    '<td><input type="checkbox" class="are"> <input type="color" class="culoare"></td>' +
+    '<td><button title="Sterge">x</button></td>';
+  tr.querySelector('.tip').value = r.tip;
+  tr.querySelector('.nume').value = r.nume;
+  tr.querySelector('.are').checked = has;
+  var c = tr.querySelector('.culoare');
+  c.value = has ? r.culoare : '#ff0000';
+  c.disabled = !has;
+  tr.querySelector('.are').onchange = function () { c.disabled = !this.checked; };
+  tr.querySelector('button').onclick = function () { tr.remove(); };
+  document.getElementById('stari').appendChild(tr);
+}
+// Apelata din Ruby: cfg = setarile, pages / styles = listele din model.
+function load(cfg, pages, styles) {
+  var scena = document.getElementById('scena');
+  scena.innerHTML = '';
+  var names = pages.slice();
+  if (names.indexOf(cfg.scena) < 0) names.unshift(cfg.scena);
+  names.forEach(function (n) { opt(scena, n, n + (pages.indexOf(n) < 0 ? ' (nu exista, camera curenta)' : '')); });
+  scena.value = cfg.scena;
+  var stil = document.getElementById('stil');
+  stil.innerHTML = '';
+  opt(stil, '', '(stilul curent)');
+  styles.forEach(function (n) { opt(stil, n, n); });
+  if (cfg.stil && styles.indexOf(cfg.stil) < 0) opt(stil, cfg.stil, cfg.stil + ' (nu exista in model)');
+  stil.value = cfg.stil;
+  ['latime', 'inaltime', 'margine_px', 'prefix', 'folder'].forEach(function (k) {
+    document.getElementById(k).value = cfg[k];
+  });
+  document.getElementById('supersampling').value = String(cfg.supersampling);
+  document.getElementById('fundal_transparent').checked = cfg.fundal_transparent;
+  document.getElementById('stari').innerHTML = '';
+  cfg.rows.forEach(addRow);
+}
+function collect() {
+  var rows = [];
+  document.querySelectorAll('#stari tr').forEach(function (tr) {
+    rows.push({
+      tip: tr.querySelector('.tip').value,
+      nume: tr.querySelector('.nume').value,
+      culoare: tr.querySelector('.are').checked ? tr.querySelector('.culoare').value : null
+    });
+  });
+  return {
+    scena: document.getElementById('scena').value,
+    latime: parseInt(document.getElementById('latime').value, 10),
+    inaltime: parseInt(document.getElementById('inaltime').value, 10),
+    supersampling: parseInt(document.getElementById('supersampling').value, 10),
+    stil: document.getElementById('stil').value,
+    fundal_transparent: document.getElementById('fundal_transparent').checked,
+    margine_px: parseInt(document.getElementById('margine_px').value, 10),
+    prefix: document.getElementById('prefix').value,
+    folder: document.getElementById('folder').value,
+    rows: rows
+  };
+}
+function send(action) {
+  message('Lucrez...', '');
+  sketchup.submit(action, JSON.stringify(collect()));
+}
+function message(text, cls) {
+  var m = document.getElementById('msg'); m.textContent = text; m.className = cls;
+}
+window.onload = function () { sketchup.ready(); };
+</script>
+</body>
+</html>

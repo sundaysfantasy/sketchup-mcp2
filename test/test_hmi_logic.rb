@@ -45,6 +45,20 @@ class TestHmiLogic < Minitest::Test
     assert_equal 1, errors.size
   end
 
+  def test_stari_rows_roundtrip
+    rows = L.stari_to_rows(L::DEFAULT_CONFIG["stari"])
+    assert_equal 5, rows.size
+    assert_equal({ "tip" => "P", "nume" => "run", "culoare" => "#2ecc40" }, rows[1])
+    assert_equal L::DEFAULT_CONFIG["stari"], L.rows_to_stari(rows)
+    back = L.rows_to_stari([{ "tip" => " v ", "nume" => "open", "culoare" => "" }, { "tip" => "Implicit", "nume" => "ok", "culoare" => nil }])
+    assert_equal({ "V" => [{ "nume" => "open", "culoare" => nil }], "implicit" => [{ "nume" => "ok", "culoare" => nil }] }, back)
+  end
+
+  def test_stil_must_be_text
+    _, errors = L.merge_config({ "stil" => nil })
+    assert_equal 1, errors.size
+  end
+
   def test_default_config_is_valid_json_roundtrip
     require "json"
     cfg, errors = L.merge_config(JSON.parse(JSON.generate(L::DEFAULT_CONFIG)))
