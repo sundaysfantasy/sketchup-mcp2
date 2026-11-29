@@ -45,6 +45,7 @@ Setarile se editeaza in tab-ul Setari si se salveaza in `C:\Claude\HMI\hmi_expor
 | `folder` | `C:/Claude/HMI/{model}` | folderul de iesire; `{model}` = numele fisierului .skp; trebuie sa fie sub `C:\Claude` |
 | `fundal_transparent` | `true` | cer si culoarea de fundal eliminate din `BG.png` |
 | `margine_px` | 2 | margine in jurul fiecarui obiect decupat |
+| `colorare_stari` | `suprafete` | cum se arata starile: `suprafete` = recolorarea materialelor obiectului; `linii` = culoarea starii pe muchii si contur (pentru stiluri line-art, vezi mai jos) |
 | `stil` | gol | stil SketchUp folosit doar la export (gol = stilul curent); stilul initial se pune la loc dupa export |
 | `supersampling` | 2 | randare la 1-4 ori rezolutia si micsorare: linii mai subtiri, margini mai fine, export mai lent |
 | `stari` | vezi mai jos | stari pe tip; `culoare: null` = culorile din model |
@@ -58,6 +59,16 @@ Setarile se editeaza in tab-ul Setari si se salveaza in `C:\Claude\HMI\hmi_expor
 ```
 
 Tipul poate contine `*` si `?` (wildcard, doar pentru propunerea automata). Obiectele cu un tip care nu exista in tabel folosesc `implicit`.
+
+## Colorare stari pe linii (stiluri line-art)
+
+Intr-un stil line-art (de exemplu `RenderMode` 5 monochrome, suprafete bleumarin, muchii cyan, silueta groasa) materialele nu se vad, deci recolorarea suprafetelor nu schimba imaginea. Cu `colorare_stari` = `linii`, la randarea unei stari cu culoare se seteaza, doar pentru acea randare, `EdgeColorMode` = 1 (culoare unica) si `ForegroundColor` = culoarea starii. Starile cu `culoare: null` pastreaza liniile din stil. Materialele nu se modifica.
+
+- Culorile din tabelul de stari sunt aceleasi in ambele moduri.
+- `BG.png` se randeaza mereu cu liniile din stil.
+- `EdgeColorMode` si `ForegroundColor` se pun la loc dupa fiecare randare si la final, la eroare sau la oprire.
+- Setarea intra in amprenta exportului: dupa schimbarea ei, exportul partial e refuzat pana la un export complet. Un export facut cu 0.6.0 (fara aceasta cheie in amprenta) cere tot un export complet inainte de primul export partial.
+- Transparenta: in monochrome suprafetele au culoare fixa, la fel pe randarea neagra si pe cea alba, deci ies opace; muchiile si conturul netezite peste fundal ies semitransparente, cu culoarea reala a liniei.
 
 ## Cum se obtine transparenta
 

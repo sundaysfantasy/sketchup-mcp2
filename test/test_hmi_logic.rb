@@ -53,7 +53,7 @@ class TestHmiLogic < Minitest::Test
     assert_empty L.fingerprint_diff(a, b)
     c = L.fingerprint(cfg.merge("latime" => 100), cam.merge(eye: [0, 0, 2]))
     assert_equal %w[camera latimea], L.fingerprint_diff(a, c)
-    assert_equal 5, L.fingerprint_diff(nil, a).size
+    assert_equal 6, L.fingerprint_diff(nil, a).size
   end
 
   def test_states
@@ -168,6 +168,59 @@ class TestHmiLogic < Minitest::Test
     assert_in_delta 255, r, 2
     assert_in_delta 0, g, 1
     assert_in_delta 0, b, 1
+  end
+
+  # Stil line-art (RenderMode 5): suprafetele au culoarea fixa din stil, deci
+  # sunt la fel pe negru si pe alb -> opace; muchiile netezite peste fundal
+  # dau opacitate partiala cu culoarea reala a liniei.
+  def test_monochrome_lineart_alpha
+    face = [24, 38, 70]
+    cyan = [0, 200, 230]
+    mix = ->(a, b) { a.zip(b).map { |x, y| (x + y) / 2 } }
+    render = lambda do |bg|
+      b = [bg, bg, bg]
+      [[b, b, b, b],
+       [b, face, face, mix.call(cyan, b)],   # suprafata, suprafata, contur netezit peste fundal
+       [b, cyan, mix.call(cyan, face), b]]   # linie opaca, linie netezita peste suprafata
+    end
+    black = bmp(render.call(0))
+    white = bmp(render.call(255))
+    box = L.object_bbox(black, white)
+    assert_equal [1, 1, 3, 2], box
+    rgba = L.compose_rgba(black, white, box)
+    px = ->(x, y) { rgba.byteslice(((y - 1) * 3 + (x - 1)) * 4, 4).unpack("C4") }
+    assert_equal face + [255], px.call(1, 1)
+    assert_equal face + [255], px.call(2, 1)
+    assert_equal cyan + [255], px.call(1, 2)
+    assert_equal mix.call(cyan, face) + [255], px.call(2, 2)
+    r, g, b, a = px.call(3, 1)
+    assert_in_delta 128, a, 1
+    assert_in_delta 0, r, 1
+    assert_in_delta 200, g, 2
+    assert_in_delta 230, b, 2
+    assert_equal 0, px.call(3, 2)[3]
+  end
+
+  def test_coloring_mode_setting
+    cfg, errors = L.merge_config({})
+    assert_empty errors
+    assert_equal "suprafete", cfg["colorare_stari"]
+    cfg, errors = L.merge_config({ "colorare_stari" => "linii" })
+    assert_empty errors
+    assert_equal "linii", cfg["colorare_stari"]
+    _, errors = L.merge_config({ "colorare_stari" => "muchii" })
+    assert_equal 1, errors.size
+    assert_equal({}, L.line_state_ro(nil))
+    assert_equal({ "EdgeColorMode" => 1, "ForegroundColor" => "#2ecc40" }, L.line_state_ro("#2ecc40"))
+  end
+
+  def test_fingerprint_includes_coloring_mode
+    cam = { eye: [0, 0, 1], target: [1, 0, 0], up: [0, 0, 1], persp: true, fov: 35.0 }
+    a = L.fingerprint(L::DEFAULT_CONFIG, cam)
+    b = L.fingerprint(L::DEFAULT_CONFIG.merge("colorare_stari" => "linii"), cam)
+    assert_equal ["colorarea starilor"], L.fingerprint_diff(a, b)
+    old = a.reject { |k, _| k == "colorare_stari" } # manifest din 0.6.0
+    assert_equal ["colorarea starilor"], L.fingerprint_diff(old, a)
   end
 
   def test_bbox_empty

@@ -24,6 +24,9 @@ module SCHmiExport
       "margine_px" => 2,
       "supersampling" => 2,
       "stil" => "",
+      # "suprafete" = recolorare materiale; "linii" = culoarea liniilor
+      # (pentru stiluri line-art, unde materialele nu se vad).
+      "colorare_stari" => "suprafete",
       "stari" => {
         "P" => [
           { "nume" => "stop", "culoare" => nil },
@@ -38,6 +41,7 @@ module SCHmiExport
     }.freeze
 
     COLOR_RE = /\A#[0-9a-fA-F]{6}\z/
+    COLORING_MODES = %w[suprafete linii].freeze
     TYPE_RE = /\A[A-Za-z0-9_*?]+\z/
 
     # Combina fisierul cu valorile implicite si verifica tot; intoarce [config, erori].
@@ -59,6 +63,7 @@ module SCHmiExport
       errors << "scena trebuie sa fie text" unless cfg["scena"].is_a?(String)
       errors << "stil trebuie sa fie text (gol = stilul curent)" unless cfg["stil"].is_a?(String)
       errors << "folder trebuie sa fie text" unless cfg["folder"].is_a?(String)
+      errors << "colorare_stari trebuie sa fie \"suprafete\" sau \"linii\"" unless COLORING_MODES.include?(cfg["colorare_stari"])
       stari = cfg["stari"]
       if !stari.is_a?(Hash) || !stari["implicit"].is_a?(Array)
         errors << "stari trebuie sa aiba cel putin lista \"implicit\""
@@ -103,6 +108,14 @@ module SCHmiExport
       "implicit"
     end
 
+    # Optiunile de randare pentru o stare in modul "linii": culoare unica pe
+    # muchii, culoarea starii. Culoare null -> nimic schimbat (liniile din stil).
+    # Intoarce un Hash cheie -> valoare (culoarea ca "#rrggbb").
+    def self.line_state_ro(color)
+      return {} if color.nil?
+      { "EdgeColorMode" => 1, "ForegroundColor" => color }
+    end
+
     def self.wild_match?(pattern, text)
       re = Regexp.escape(pattern.to_s).gsub("\\*", ".*").gsub("\\?", ".")
       Regexp.new("\\A#{re}\\z", Regexp::IGNORECASE).match?(text.to_s)
@@ -129,13 +142,14 @@ module SCHmiExport
 
     # Ce determina pozitiile: daca difera, exportul partial nu mai e aliniat.
     FINGERPRINT_LABELS = { "camera" => "camera", "latime" => "latimea", "inaltime" => "inaltimea",
-                           "supersampling" => "supersampling", "stil" => "stilul" }.freeze
+                           "supersampling" => "supersampling", "stil" => "stilul",
+                           "colorare_stari" => "colorarea starilor" }.freeze
 
     def self.fingerprint(cfg, cam)
       cam_vals = [cam[:eye], cam[:target], cam[:up]].flat_map { |p| p.to_a.map { |v| v.to_f.round(3) } } +
                  [cam[:persp] ? 1 : 0, cam[:persp] ? cam[:fov].to_f.round(3) : cam[:height].to_f.round(3)]
       { "camera" => cam_vals, "latime" => cfg["latime"], "inaltime" => cfg["inaltime"],
-        "supersampling" => cfg["supersampling"], "stil" => cfg["stil"] }
+        "supersampling" => cfg["supersampling"], "stil" => cfg["stil"], "colorare_stari" => cfg["colorare_stari"] }
     end
 
     def self.fingerprint_diff(old, new)

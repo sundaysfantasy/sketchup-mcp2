@@ -169,7 +169,11 @@ module SCHmiExport
       base = File.join(@tmp, "obj_#{@done}")
       @pair = SCHmiExport.render_cutout(@model, @view, @ro, @savedRo, base, @bigW, @bigH, "HMI #{t[:name]} #{state}") do
         SCHmiExport.hide_others(@model, t[:path])
-        SCHmiExport.paint(@model, t[:inst], color) if color
+        if @cfg["colorare_stari"] == "linii"
+          SCHmiExport.color_lines(@ro, color)
+        elsif color
+          SCHmiExport.paint(@model, t[:inst], color)
+        end
       end
     end
 

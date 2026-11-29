@@ -72,6 +72,9 @@
   <select id="supersampling"><option>1</option><option>2</option><option>3</option><option>4</option></select>
   <label>Stil la export</label>
   <select id="stil"></select>
+  <label>Colorare stari</label>
+  <div><select id="colorare_stari"><option value="suprafete">suprafete (materiale)</option><option value="linii">linii (stiluri line-art)</option></select>
+  <div class="hint">linii = culoarea starii pe muchii si contur (EdgeColorMode = culoare unica); fundalul pastreaza liniile din stil. Schimbarea cere export complet.</div></div>
   <label>Fundal transparent</label>
   <input type="checkbox" id="fundal_transparent" style="justify-self:start">
   <label>Margine obiect (px)</label>
@@ -81,7 +84,7 @@
 </div>
 
 <h3>Stari pe tip de obiect</h3>
-<div class="hint">Tipul se alege pe fiecare obiect, in lista. Pentru obiectele noi se propune tipul dupa literele din nume (1.1<b>PIT</b>01 &rarr; PIT); * si ? merg ca wildcard (SP* acopera SPZ, SPK). "implicit" e pentru restul. Fara bifa la culoare = culorile din model.</div>
+<div class="hint">Tipul se alege pe fiecare obiect, in lista. Pentru obiectele noi se propune tipul dupa literele din nume (1.1<b>PIT</b>01 &rarr; PIT); * si ? merg ca wildcard (SP* acopera SPZ, SPK). "implicit" e pentru restul. Culoarea se aplica pe suprafete sau pe linii, dupa "Colorare stari". Fara bifa la culoare = culorile din model / liniile din stil.</div>
 <table>
   <thead><tr><th style="width:80px">Tip</th><th>Stare</th><th style="width:150px">Culoare</th><th style="width:30px"></th></tr></thead>
   <tbody id="stari"></tbody>
@@ -162,6 +165,7 @@ function load(cfg, pages, styles) {
   styles.forEach(function (n) { opt(stil, n, n); });
   if (cfg.stil && styles.indexOf(cfg.stil) < 0) opt(stil, cfg.stil, cfg.stil + ' (nu exista in model)');
   stil.value = cfg.stil;
+  document.getElementById('colorare_stari').value = cfg.colorare_stari || 'suprafete';
   ['latime', 'inaltime', 'margine_px', 'folder'].forEach(function (k) {
     document.getElementById(k).value = cfg[k];
   });
@@ -260,6 +264,7 @@ function collect() {
     inaltime: parseInt(document.getElementById('inaltime').value, 10),
     supersampling: parseInt(document.getElementById('supersampling').value, 10),
     stil: document.getElementById('stil').value,
+    colorare_stari: document.getElementById('colorare_stari').value,
     fundal_transparent: document.getElementById('fundal_transparent').checked,
     margine_px: parseInt(document.getElementById('margine_px').value, 10),
     folder: document.getElementById('folder').value,

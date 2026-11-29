@@ -11,7 +11,8 @@ module SCHmiExport
     "DrawHidden" => false, "DrawHiddenGeometry" => false, "DrawHiddenObjects" => false,
     "DisplayFog" => false, "DisplayWatermarks" => false,
   }.freeze
-  SAVED_RO_KEYS = (CUTOUT_RO.keys + ["BackgroundColor"]).freeze
+  # EdgeColorMode / ForegroundColor: schimbate la starile din modul "linii".
+  SAVED_RO_KEYS = (CUTOUT_RO.keys + %w[BackgroundColor EdgeColorMode ForegroundColor]).freeze
 
   # ---------- configurare ----------
 
@@ -186,6 +187,14 @@ module SCHmiExport
         e.hidden = true if e.is_a?(Sketchup::Drawingelement)
       end
       ents = inst.definition.entities
+    end
+  end
+
+  # Modul "linii": culoarea starii pe toate muchiile (si silueta). Se pune la
+  # loc in render_cutout, din valorile salvate ale stilului de export.
+  def self.color_lines(ro, color)
+    Logic.line_state_ro(color).each do |k, v|
+      ro[k] = k == "ForegroundColor" ? Sketchup::Color.new(v) : v
     end
   end
 

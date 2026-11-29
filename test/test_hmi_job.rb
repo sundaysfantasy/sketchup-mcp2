@@ -130,8 +130,8 @@ module Sketchup
   end
 
   class View
-    attr_accessor :camera
-    attr_reader :writes
+    attr_accessor :camera, :fail_on_write
+    attr_reader :writes, :edge_log
     def initialize(model)
       @model = model
       @camera = Camera.new
@@ -139,8 +139,13 @@ module Sketchup
     end
 
     # Cadrul mare = cadrul mic x factor; dreptunghiurile se scaleaza.
+    # Obiectele: culoarea liniilor cand EdgeColorMode = 1 (simplificat: tot
+    # obiectul), altfel materialul, altfel gri-albastru.
     def write_image(opts)
       @writes += 1
+      ro = @model.rendering_options
+      (@edge_log ||= []) << [ro["EdgeColorMode"], ro["ForegroundColor"].rgb]
+      raise "randare esuata" if @fail_on_write == @writes
       w = opts[:width]
       h = opts[:height]
       f = w / @model.small_w
@@ -151,7 +156,11 @@ module Sketchup
           next if e.hidden
           if e.rect
             x0, y0, x1, y1 = e.rect
-            ((y0 * f)...((y1 + 1) * f)).each { |y| ((x0 * f)...((x1 + 1) * f)).each { |x| px[y][x] = [100, 120, 140] } }
+            col = if ro["EdgeColorMode"] == 1 then ro["ForegroundColor"].rgb
+                  elsif e.material then e.material.color.rgb
+                  else [100, 120, 140]
+                  end
+            ((y0 * f)...((y1 + 1) * f)).each { |y| ((x0 * f)...((x1 + 1) * f)).each { |x| px[y][x] = col } }
           end
           draw.call(e.definition.entities)
         end
@@ -174,7 +183,8 @@ module Sketchup
       @small_w = small_w
       @pages = Pages.new
       @styles = Styles.new(["Lucru", "HMI_export"])
-      @rendering_options = { "BackgroundColor" => Color.new("#336699"), "DrawHorizon" => true }
+      @rendering_options = { "BackgroundColor" => Color.new("#336699"), "DrawHorizon" => true,
+                             "EdgeColorMode" => 0, "ForegroundColor" => Color.new("#00c8e6") }
       @materials = Materials.new
       @active_view = View.new(self)
       @title = "test"
@@ -342,7 +352,69 @@ class TestHmiJob < Minitest::Test
     corner = raw.byteslice(1, 4).unpack("C4")
     center = raw.byteslice(6 * rowLen + 1 + 6 * 4, 4).unpack("C4")
     assert_equal 0, corner[3]
-    assert_equal [100, 120, 140, 255], center
+    assert_equal [0x2e, 0xcc, 0x40, 255], center # suprafete: materialul starii run
+  end
+
+  def center_px(file)
+    png = File.binread(File.join(@dir, file))
+    w, h = png.byteslice(16, 8).unpack("NN")
+    raw = Zlib::Inflate.inflate(png.byteslice(41, png.byteslice(33, 4).unpack1("N")))
+    raw.byteslice((h / 2) * (w * 4 + 1) + 1 + (w / 2) * 4, 4).unpack("C4")
+  end
+
+  CYAN = [0x00, 0xc8, 0xe6].freeze
+
+  def test_line_mode_colors_edges_not_materials
+    @cfg = @cfg.merge("colorare_stari" => "linii")
+    run_job
+    assert_equal [0x2e, 0xcc, 0x40, 255], center_px("1.1SPZ1_run.png")
+    assert_equal [0xff, 0x41, 0x36, 255], center_px("1.1SPZ1_fault.png")
+    assert_equal [100, 120, 140, 255], center_px("1.1SPZ1_stop.png") # null: liniile din stil, neatinse
+    assert_nil @model.materials[SCHmiExport::TMP_MATERIAL]           # niciun material creat
+    assert_nil @pump.material
+    log = @model.active_view.edge_log
+    # ordinea randarilor (cate doua: negru, alb): BG, pompa stop/run/fault, 1LT01 ok/alarm, 2MV01
+    assert_equal 14, log.size
+    style = [0, CYAN]
+    assert_equal [style] * 4, log[0, 4]                       # fundal + stop: culoarea din stil
+    assert_equal [[1, [0x2e, 0xcc, 0x40]]] * 2, log[4, 2]     # run
+    assert_equal [[1, [0xff, 0x41, 0x36]]] * 2, log[6, 2]     # fault
+    assert_equal [style] * 2, log[8, 2]                       # 1LT01 ok: pus la loc dupa fault
+    assert_equal [style] * 2, log[12, 2]                      # 2MV01 fara stari
+    ro = @model.rendering_options
+    assert_equal 0, ro["EdgeColorMode"]
+    assert_equal CYAN, ro["ForegroundColor"].rgb
+  end
+
+  def test_line_mode_restores_options_on_error
+    @cfg = @cfg.merge("colorare_stari" => "linii")
+    @model.active_view.fail_on_write = 5 # prima randare a starii run
+    e = assert_raises(RuntimeError) { run_job }
+    assert_equal "randare esuata", e.message
+    ro = @model.rendering_options
+    assert_equal 0, ro["EdgeColorMode"]
+    assert_equal CYAN, ro["ForegroundColor"].rgb
+    assert_equal [0x33, 0x66, 0x99], ro["BackgroundColor"].rgb
+    assert_equal "Lucru", @model.styles.selected_style.name
+  end
+
+  def test_line_mode_cancel_restores_options
+    @cfg = @cfg.merge("colorare_stari" => "linii")
+    with_out_dir do
+      job = SCHmiExport::Job.new(@cfg)
+      5.times { job.step! } # pana dupa randarea starii run
+      job.cancel!
+    end
+    ro = @model.rendering_options
+    assert_equal 0, ro["EdgeColorMode"]
+    assert_equal CYAN, ro["ForegroundColor"].rgb
+  end
+
+  def test_partial_refused_when_coloring_mode_changed
+    run_job
+    @cfg = @cfg.merge("colorare_stari" => "linii")
+    e = assert_raises(RuntimeError) { run_job("obiecte", ["1.1SPZ1"]) }
+    assert_includes e.message, "colorarea starilor"
   end
 
   def test_partial_export_redoes_only_chosen_object
