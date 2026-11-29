@@ -59,6 +59,7 @@ Then ask Claude things like:
 | **Introspection** | `get_model_info`, `list_components`, `get_component_info`, `find_components`, `list_layers`, `create_layer`, `get_selection`, `get_version` |
 | **View** | `get_viewport_screenshot` — the viewport as an image, from a preset view if asked (**SketchUp 2026+**) |
 | **Lifecycle** | `undo` |
+| **Scripting** | `run_script` — Ruby checked against an allow-list of modelling calls (no files, network, shell or dynamic dispatch), one undo step, time limit. Works with Ruby evaluation disabled |
 | **Escape hatch** | `eval_ruby` — arbitrary Ruby inside SketchUp, for anything the tools above don't cover |
 
 - Lengths are in **millimeters**, angles in **degrees**. Every position and `bbox_mm` is in **world** coordinates, for nested entities too.
@@ -95,6 +96,7 @@ For Ruby recipes that drive the SketchUp API directly — framed walls, roofs, j
 
 - **The token decides who can connect.** The extension makes it — 32 random bytes — on its first start and keeps it in `MCPforSketchUp\auth_token` under `%APPDATA%` (macOS: `~/Library/Application Support/MCPforSketchUp/auth_token`). Every client must prove it knows the token, on every address, loopback included. The proof is an HMAC over fresh nonces, so the token never crosses the wire, and a client refuses a server that cannot prove the same.
 - **The traffic is not encrypted.** Someone between the client and SketchUp can read it, and change it after the handshake.
+- **`run_script` is the restricted alternative.** Before it runs, the code is parsed with Ripper and refused unless every node type, method name and constant is on the allow-lists in `core/safe_script.rb`: no `File`/`IO`/`Kernel`/`Sketchup`/`UI` constants, no `send`/`method`/`eval`, no `def`/`class`, no globals, `&block` only as a literal allowed symbol. What remains can change the model (one undo step) or run long (stopped after `timeout_s`).
 - **`eval_ruby` gives full access.** While **Enable Ruby evaluation** is on, which is the default, any client with the token can run arbitrary Ruby with full filesystem, network and shell access. Treat the token like a password.
 - **Approval in your MCP client covers only that client.** Claude Code and Claude Desktop show each call's arguments, `eval_ruby` code included, before it runs, unless you skip approvals (e.g. `--dangerously-skip-permissions`). A process that has the token and talks to the socket directly bypasses that review.
 - **Regenerate** the token in Settings if it may have leaked. Every client is disconnected and needs the new token in `SKETCHUP_MCP_TOKEN`, then a restart.

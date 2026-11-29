@@ -27,6 +27,7 @@ module MCPforSketchUp
     helpers/geometry
     helpers/operation
     helpers/frames
+    core/safe_script
     core/framing
     core/client_state
     handlers/dispatch
@@ -37,6 +38,7 @@ module MCPforSketchUp
     handlers/export
     handlers/model
     handlers/eval
+    handlers/script
     handlers/system
     handlers/view
     core/server

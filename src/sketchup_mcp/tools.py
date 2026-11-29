@@ -406,6 +406,54 @@ async def create_mortise_tenon(
 
 
 @_tool
+async def run_script(
+    ctx: Context,
+    code: Annotated[
+        str,
+        Field(min_length=1, description="Ruby code using the SketchUp API; checked against an allow-list before it runs"),
+    ],
+    timeout_s: Annotated[
+        int,
+        Field(ge=1, le=120, description="Stop the script after this many seconds (default 30)"),
+    ] = 30,
+) -> str | CallToolResult:
+    """Run checked Ruby against the open model: the safe way to model anything.
+
+    Use this for any geometry the typed tools cannot express in one call:
+    follow-me sweeps (pipes, profiles), faces from points + pushpull, arrays
+    and copies, transforms, solid ops, reading geometry back. Write plain
+    Ruby with the SketchUp API. Locals provided: `model`, `ents`
+    (model.active_entities), `sel` (model.selection). Units are inches; use
+    `.mm` / `.to_mm` (e.g. `600.mm`, `edge.length.to_mm`). Angles: `90.degrees`.
+
+    Before running, the code is parsed and refused unless every method name and
+    constant is on an allow-list of modelling calls (entities/add_*/pushpull/
+    followme/transform!/copy/materials/layers/attributes, Geom::Point3d/
+    Vector3d/Transformation/BoundingBox, Sketchup::Face/Edge/Group/... for
+    is_a?/grep, Math, and common Array/Hash/String/Numeric methods). Not
+    allowed: files, network, shell, Sketchup/UI modules, send/method/eval,
+    def/class/module, new constants, $globals, @ivars, `&var` (only
+    `&:allowed_name`), saving/exporting/importing, add_observer, freeze.
+    A refusal names the offending method or constant; rewrite with allowed
+    calls rather than retrying the same code.
+
+    The whole script is ONE undo step; any exception rolls the model back.
+    Returns the value of the last expression (.inspect, strings as-is, max
+    20000 chars) — end with e.g. `{id: g.entityID, size: [..]}` to get data
+    back. Errors come back as "[code] message": -32602 = refused by the
+    check, -32603 = Ruby exception or timeout while running.
+    """
+    try:
+        result = await _raw_call(ctx, "run_script", code=code, timeout_s=timeout_s)
+    except ConnectionError as e:
+        return _not_running(e)
+    except SketchUpError as e:
+        return _tool_error(e, "run_script")
+
+    return _extract_text(result)
+
+
+@_tool
 async def eval_ruby(
     ctx: Context,
     code: Annotated[

@@ -56,6 +56,9 @@ TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
     "create_mortise_tenon": _hints(False, destructive=True),
     "undo": _hints(False, destructive=True),
     "eval_ruby": _hints(False, destructive=True, open_world=True),
+    # Checked Ruby: only allow-listed SketchUp/geometry calls, no files,
+    # network or shell, so it stays inside SketchUp (not open-world).
+    "run_script": _hints(False, destructive=True),
 }
 
 # MCP tool name -> wire name, where they differ.

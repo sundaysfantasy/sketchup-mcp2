@@ -39,6 +39,7 @@ EXPECTED = {
     "create_mortise_tenon": (False, True, False, False),
     "undo": (False, True, False, False),
     "eval_ruby": (False, True, False, True),
+    "run_script": (False, True, False, False),
 }
 
 

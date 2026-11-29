@@ -5,7 +5,7 @@
 # (M-16), which starts the operation, commits it when the block completes and
 # aborts it on any exception, so one call is one undo step and a call that
 # fails leaves the model as it was.
-# ROWS holds all nine, so a handler that stops aborting fails here
+# ROWS holds all ten, so a handler that stops aborting fails here
 # whatever its own tests cover. The last tests read the handler files and
 # find the methods that call O.run, within the limits listed
 # above the scan, so a new site without a row fails too, and pin that scan.
@@ -53,6 +53,8 @@ require_relative "../mcp_for_sketchup/mcp_for_sketchup/handlers/materials"
 require_relative "../mcp_for_sketchup/mcp_for_sketchup/handlers/operations"
 require_relative "../mcp_for_sketchup/mcp_for_sketchup/handlers/model"
 require_relative "../mcp_for_sketchup/mcp_for_sketchup/handlers/joints"
+require_relative "../mcp_for_sketchup/mcp_for_sketchup/core/safe_script"
+require_relative "../mcp_for_sketchup/mcp_for_sketchup/handlers/script"
 require_relative "../mcp_for_sketchup/mcp_for_sketchup/handlers/dispatch"
 
 class TestHandlerAtomicity < Minitest::Test
@@ -199,6 +201,8 @@ class TestHandlerAtomicity < Minitest::Test
      %i[layers add], "Create Layer (L)"],
     [H::Joints, :create_mortise_tenon, { "mortise_id" => "1", "tenon_id" => "2" },
      %i[find_entity_by_id], "Mortise and Tenon"],
+    [H::Script, :run_script, { "code" => "1" },
+     %i[active_entities], "MCP: run_script"],
   ].freeze
 
   # The handlers whose row call runs to the end over these fakes.

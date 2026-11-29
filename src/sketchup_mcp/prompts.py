@@ -19,15 +19,21 @@ Follow this strategy to be effective and avoid common pitfalls.
   get_viewport_screenshot(view_preset="iso", zoom_extents=true).
 
 # 2. Tool priority
-1. Typed tools first — create_component, transform_component,
-   set_material, boolean_operation, chamfer_edge, fillet_edge,
-   create_mortise_tenon, create_layer, delete_component. They handle
-   units, transactions, and edge cases.
-2. eval_ruby ONLY when typed tools cannot express the operation
-   (custom curves, Follow Me, complex transformations,
-   ComponentDefinition manipulation, layer attributes).
-3. Never use eval_ruby for things a typed tool already does — you
-   lose validation, mm-conversion, and atomic undo.
+1. Typed tools for a single simple edit — create_component,
+   transform_component, set_material, boolean_operation, chamfer_edge,
+   fillet_edge, create_mortise_tenon, create_layer, delete_component.
+   They handle units, transactions, and edge cases.
+2. run_script for anything that would take several typed calls or that
+   they cannot express: Follow Me sweeps (pipes, profiles), faces from
+   points + pushpull, arrays/copies, custom transforms, reading geometry
+   back. Build the whole object in ONE script and return the data you
+   need (ids, sizes) from its last expression. It is checked Ruby
+   (allow-listed modelling calls only), runs as one undo step, works in
+   inches (use .mm / .to_mm) and has locals model, ents, sel. If it
+   refuses a call, rewrite with allowed calls; use sum/each_with_object
+   instead of inject/reduce.
+3. eval_ruby only when run_script cannot do the job and the user has
+   enabled it; it is unrestricted and usually disabled.
 
 # 3. Conventions
 - ALL linear dimensions are millimeters at the MCP boundary.

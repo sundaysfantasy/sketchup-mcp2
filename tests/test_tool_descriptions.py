@@ -15,7 +15,7 @@ _OPERATIONS_RB = (
 
 async def test_every_tool_parameter_has_description():
     tools = await mcp.list_tools()
-    assert len(tools) == 20
+    assert len(tools) == 21
     missing = []
     for tool in tools:
         for pname, pschema in tool.inputSchema.get("properties", {}).items():

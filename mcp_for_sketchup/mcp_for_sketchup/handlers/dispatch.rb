@@ -124,6 +124,7 @@ module MCPforSketchUp
         "fillet_edges"            => %w[entity_id radius segments edge_indices],
         "create_mortise_tenon"    => %w[mortise_id tenon_id width height depth offset_x offset_y offset_z],
         "eval_ruby"               => %w[code],
+        "run_script"              => %w[code timeout_s],
         "get_model_info"          => %w[],
         "list_components"         => %w[recursive max_depth limit offset response_format],
         "get_component_info"      => %w[id],
@@ -159,6 +160,7 @@ module MCPforSketchUp
         when "fillet_edges"          then Handlers::Operations.fillet_edges(params)
         when "create_mortise_tenon"  then Handlers::Joints.create_mortise_tenon(params)
         when "eval_ruby"             then Handlers::Eval.eval_ruby(params)
+        when "run_script"            then Handlers::Script.run_script(params)
         when "get_model_info"        then Handlers::Model.get_model_info(params)
         when "list_components"       then Handlers::Model.list_components(params)
         when "get_component_info"    then Handlers::Model.get_component_info(params)

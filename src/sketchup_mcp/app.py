@@ -70,8 +70,10 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[dict]:
 INSTRUCTIONS = """\
 SketchUp modeling over MCP. Lengths are millimeters and angles degrees; every
 position, bbox_mm and transform target is in world (model) coordinates, nested
-entities included. Prefer the typed tools; use eval_ruby (inches, no undo step
-of its own) only when none fits. After each change read the returned bbox_mm.
+entities included. Use a typed tool for a single simple edit; build anything
+larger in ONE run_script call (checked Ruby, inches, one undo step) instead of
+many small calls. eval_ruby is a last resort and is usually disabled. After
+each change read the returned bbox_mm or the script's returned data.
 Boolean, edge and joinery results get new ids and keep their names. Edits
 inside a component or group placed more than once are refused; new objects go
 into a group open for editing. A refused call says what to change. The
