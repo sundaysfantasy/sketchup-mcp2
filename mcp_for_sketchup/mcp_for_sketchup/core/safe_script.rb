@@ -33,6 +33,7 @@ module MCPforSketchUp
         Sketchup::ArcCurve Sketchup::Material Sketchup::Layer Sketchup::Color
         Sketchup::ConstructionLine Sketchup::ConstructionPoint Sketchup::Text
         Sketchup::Drawingelement Sketchup::Entity Sketchup::Entities Sketchup::Edge
+        Sketchup::Camera Sketchup::Page
         Length X_AXIS Y_AXIS Z_AXIS ORIGIN IDENTITY
         Math Math::PI Math::E Float Float::INFINITY Integer Numeric Array Hash String
         StandardError ArgumentError RuntimeError TypeError
@@ -71,6 +72,12 @@ module MCPforSketchUp
         entities active_entities definitions materials layers selection pages
         rendering_options shadow_info active_view camera camera= zoom_extents
         invalidate refresh title bounds active_path active_layer active_layer=
+
+        eye target up direction set perspective? perspective= fov fov= height=
+        focal_length focal_length= aspect_ratio aspect_ratio= is_2d? vpwidth
+        vpheight center screen_coords pickray field_of_view field_of_view=
+        selected_page selected_page= update use_camera? use_camera= transition_time=
+        delay_time= label
 
         ents sel
 

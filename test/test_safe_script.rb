@@ -66,6 +66,21 @@ class TestSafeScript < Minitest::Test
     RUBY
   end
 
+  def test_camera
+    ok <<~RUBY
+      view = model.active_view
+      eye = Geom::Point3d.new(5000.mm, -8000.mm, 6000.mm)
+      cam = Sketchup::Camera.new(eye, Geom::Point3d.new(5000.mm, 3000.mm, 0), Z_AXIS)
+      cam.perspective = false
+      cam.height = 12000.mm
+      view.camera = cam
+      page = model.pages["HMI"] || model.pages.add("HMI")
+      page.update
+      model.pages.selected_page = page
+      [view.vpwidth, view.vpheight, cam.eye.to_a]
+    RUBY
+  end
+
   def test_misc_syntax
     ok <<~RUBY
       a, b = 1, 2

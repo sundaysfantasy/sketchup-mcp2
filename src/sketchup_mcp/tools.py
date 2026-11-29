@@ -421,7 +421,9 @@ async def run_script(
 
     Use this for any geometry the typed tools cannot express in one call:
     follow-me sweeps (pipes, profiles), faces from points + pushpull, arrays
-    and copies, transforms, solid ops, reading geometry back. Write plain
+    and copies, transforms, solid ops, reading geometry back, camera and
+    scenes (Sketchup::Camera.new, view.camera=, model.pages.add / update /
+    selected_page=; camera changes are not undoable). Write plain
     Ruby with the SketchUp API. Locals provided: `model`, `ents`
     (model.active_entities), `sel` (model.selection). Units are inches; use
     `.mm` / `.to_mm` (e.g. `600.mm`, `edge.length.to_mm`). Angles: `90.degrees`.
