@@ -39,6 +39,7 @@ module MCPforSketchUp
     handlers/model
     handlers/eval
     handlers/script
+    handlers/library
     handlers/system
     handlers/view
     core/server

@@ -40,6 +40,7 @@ EXPECTED = {
     "undo": (False, True, False, False),
     "eval_ruby": (False, True, False, True),
     "run_script": (False, True, False, False),
+    "insert_component": (False, False, False, False),
 }
 
 

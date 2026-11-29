@@ -32,7 +32,10 @@ Follow this strategy to be effective and avoid common pitfalls.
    inches (use .mm / .to_mm) and has locals model, ents, sel. If it
    refuses a call, rewrite with allowed calls; use sum/each_with_object
    instead of inject/reduce.
-3. eval_ruby only when run_script cannot do the job and the user has
+3. insert_component to place an existing part (pump, valve, fitting)
+   from a .skp file under C:\\Claude; then position/connect it with
+   transform_component or run_script.
+4. eval_ruby only when run_script cannot do the job and the user has
    enabled it; it is unrestricted and usually disabled.
 
 # 3. Conventions

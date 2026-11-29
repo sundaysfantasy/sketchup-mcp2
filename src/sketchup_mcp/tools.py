@@ -406,6 +406,44 @@ async def create_mortise_tenon(
 
 
 @_tool
+async def insert_component(
+    ctx: Context,
+    path: Annotated[
+        str,
+        Field(min_length=1, description="Full path of a .skp file under C:\\Claude, e.g. C:\\Claude\\biblioteca\\pompa.skp"),
+    ],
+    position: Annotated[
+        list[float] | None,
+        Field(min_length=3, max_length=3, description="[x, y, z] mm, world coordinates of the component's origin (insertion point); default [0, 0, 0]"),
+    ] = None,
+    rotation_z: Annotated[
+        float,
+        Field(description="Rotation about the vertical axis through the insertion point, degrees"),
+    ] = 0.0,
+    name: Annotated[
+        str | None,
+        Field(min_length=1, description="Instance name (Entity Info -> Instance)"),
+    ] = None,
+) -> str | CallToolResult:
+    """Insert a .skp file from the user's library as a component instance.
+
+    Only .skp files under C:\\Claude can be inserted (checked again after
+    resolving links). Loading the same file twice reuses its definition.
+    The component's own origin lands on `position`; read the returned
+    bbox_mm to see where its geometry ended up. Inside a group open for
+    editing the instance goes into that group. One undo step.
+
+    Returns JSON {id, name, type: "component", definition, bbox_mm}.
+    """
+    params: dict = {"path": path, "rotation_z": rotation_z}
+    if position is not None:
+        params["position"] = position
+    if name is not None:
+        params["name"] = name
+    return await _call(ctx, "insert_component", **params)
+
+
+@_tool
 async def run_script(
     ctx: Context,
     code: Annotated[

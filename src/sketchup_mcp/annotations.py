@@ -59,6 +59,8 @@ TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
     # Checked Ruby: only allow-listed SketchUp/geometry calls, no files,
     # network or shell, so it stays inside SketchUp (not open-world).
     "run_script": _hints(False, destructive=True),
+    # Adds an instance; reads a .skp only from under C:\\Claude.
+    "insert_component": _hints(False),
 }
 
 # MCP tool name -> wire name, where they differ.
