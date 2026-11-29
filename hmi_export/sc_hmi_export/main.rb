@@ -6,7 +6,7 @@ module SCHmiExport
   TMP_MATERIAL = "HMI_tmp_state".freeze
   # Optiuni de randare schimbate doar pentru imaginile obiectelor.
   OBJECT_RO = {
-    "DisplaySky" => false, "DisplayGround" => false,
+    "DrawHorizon" => false, "DrawGround" => false,
     "DrawHidden" => false, "DrawHiddenGeometry" => false, "DrawHiddenObjects" => false,
     "DisplayFog" => false, "DisplayWatermarks" => false,
   }.freeze
@@ -158,6 +158,9 @@ module SCHmiExport
         if box.nil?
           log << "#{t[:tag]}: nu se vede in cadru, sarit."
           next
+        end
+        if box == [0, 0, width - 1, height - 1]
+          log << "#{t[:tag]}: obiectul ocupa tot cadrul; probabil fundalul nu s-a putut elimina."
         end
         box = Logic.pad_box(box, 2, width, height)
         w = box[2] - box[0] + 1
