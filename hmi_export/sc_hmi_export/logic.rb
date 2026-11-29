@@ -1,5 +1,7 @@
-# Logica fara SketchUp: nume, stari, cai, cautarea conturului in canalul alfa,
-# decupare. Testata in test/test_hmi_logic.rb.
+require 'zlib'
+
+# Logica fara SketchUp: nume, stari, cai, citire BMP, transparenta din doua
+# randari (fundal negru / alb), scriere PNG. Testata in test/test_hmi_logic.rb.
 module SCHmiExport
   module Logic
     NAME_RE = /\AHMI_([A-Za-z]+)(\d*)\z/
@@ -41,32 +43,82 @@ module SCHmiExport
       name.to_s.gsub(/[^A-Za-z0-9_\-]/, "_")
     end
 
-    # Cauta cel mai mic dreptunghi cu pixeli netransparenti.
-    # data: sirul de octeti al imaginii, randuri in ordinea din sir.
-    # Intoarce [x0, r0, x1, r1] (inclusiv, in coordonatele sirului) sau nil.
-    def self.alpha_bbox(data, width, height, bytes_per_pixel, alpha_offset, row_stride)
-      x0 = width
+    # BMP necomprimat 24 / 32 biti. Randurile se adreseaza de sus in jos (y = 0 sus),
+    # indiferent de ordinea din fisier.
+    class Bmp
+      attr_reader :width, :height, :bpp
+
+      def initialize(bytes)
+        bytes = bytes.b
+        raise "Nu e fisier BMP" unless bytes.byteslice(0, 2) == "BM"
+        offset = bytes.byteslice(10, 4).unpack1("V")
+        @width = bytes.byteslice(18, 4).unpack1("l<")
+        h = bytes.byteslice(22, 4).unpack1("l<")
+        @bpp = bytes.byteslice(28, 2).unpack1("v") / 8
+        compression = bytes.byteslice(30, 4).unpack1("V")
+        raise "BMP cu #{@bpp * 8} biti nesuportat" unless [3, 4].include?(@bpp)
+        raise "BMP comprimat nesuportat" unless [0, 3].include?(compression)
+        @topDown = h < 0
+        @height = h.abs
+        @stride = ((@width * @bpp * 8 + 31) / 32) * 4
+        @data = bytes.byteslice(offset, @stride * @height)
+        raise "BMP trunchiat" if @data.nil? || @data.bytesize < @stride * @height
+      end
+
+      def row_offset(y)
+        (@topDown ? y : @height - 1 - y) * @stride
+      end
+
+      # [b, g, r]
+      def pixel(x, y)
+        o = row_offset(y) + x * @bpp
+        [@data.getbyte(o), @data.getbyte(o + 1), @data.getbyte(o + 2)]
+      end
+
+      def row_bytes(y)
+        @data.byteslice(row_offset(y), @width * @bpp)
+      end
+    end
+
+    def self.read_bmp(path)
+      Bmp.new(File.binread(path))
+    end
+
+    # Pixel de fundal: negru pe randarea neagra si alb pe cea alba.
+    def self.background?(black, white, x, y)
+      black.pixel(x, y) == [0, 0, 0] && white.pixel(x, y) == [255, 255, 255]
+    end
+
+    # Cel mai mic dreptunghi [x0, y0, x1, y1] (inclusiv, y = 0 sus) cu pixeli
+    # care nu sunt fundal, sau nil.
+    def self.object_bbox(black, white)
+      raise "Randari de marimi diferite" unless black.width == white.width && black.height == white.height
+      w = black.width
+      zeroRow = ("\x00" * (w * black.bpp)).b
+      x0 = w
       x1 = -1
-      r0 = nil
-      r1 = nil
-      height.times do |r|
-        rowStart = r * row_stride
+      y0 = nil
+      y1 = nil
+      black.height.times do |y|
+        # Rand complet negru pe fundal negru: verificam si albul pixel cu pixel
+        # doar unde e nevoie (randul negru poate fi negru si din obiect).
+        blackEmpty = black.bpp == 3 && black.row_bytes(y) == zeroRow
         first = nil
         last = nil
-        width.times do |x|
-          if data.getbyte(rowStart + x * bytes_per_pixel + alpha_offset) > 0
-            first ||= x
-            last = x
-          end
+        w.times do |x|
+          next if blackEmpty && white.pixel(x, y) == [255, 255, 255]
+          next if !blackEmpty && background?(black, white, x, y)
+          first ||= x
+          last = x
         end
         next unless first
-        r0 ||= r
-        r1 = r
+        y0 ||= y
+        y1 = y
         x0 = first if first < x0
         x1 = last if last > x1
       end
-      return nil unless r0
-      [x0, r0, x1, r1]
+      return nil unless y0
+      [x0, y0, x1, y1]
     end
 
     def self.union_box(a, b)
@@ -81,29 +133,42 @@ module SCHmiExport
        [box[2] + pad, width - 1].min, [box[3] + pad, height - 1].min]
     end
 
-    # Decupeaza box din data; rezultatul e fara padding de rand.
-    def self.crop_data(data, bytes_per_pixel, row_stride, box)
-      x0, r0, x1, r1 = box
-      rowBytes = (x1 - x0 + 1) * bytes_per_pixel
-      out = String.new(capacity: rowBytes * (r1 - r0 + 1), encoding: Encoding::BINARY)
-      (r0..r1).each do |r|
-        out << data.byteslice(r * row_stride + x0 * bytes_per_pixel, rowBytes)
+    # RGBA pe randuri, de sus in jos. Pe negru se vede a*C, pe alb a*C + (1-a)*255,
+    # deci a = 1 - (alb - negru)/255 si C = negru / a.
+    def self.compose_rgba(black, white, box)
+      x0, y0, x1, y1 = box
+      out = String.new(capacity: (x1 - x0 + 1) * (y1 - y0 + 1) * 4, encoding: Encoding::BINARY)
+      (y0..y1).each do |y|
+        (x0..x1).each do |x|
+          bb, bg, br = black.pixel(x, y)
+          wb, wg, wr = white.pixel(x, y)
+          diff = ((wr - br) + (wg - bg) + (wb - bb)) / 3.0
+          a = (255 - diff).round
+          a = 0 if a < 0
+          a = 255 if a > 255
+          if a == 0
+            out << "\x00\x00\x00\x00".b
+          else
+            out << [[br * 255 / a, 255].min, [bg * 255 / a, 255].min, [bb * 255 / a, 255].min, a].pack("C4")
+          end
+        end
       end
       out
     end
 
-    # Randul de sus al dreptunghiului in coordonate ecran (y = 0 sus).
-    def self.top_y(box, height, bottom_up)
-      bottom_up ? height - 1 - box[3] : box[1]
+    def self.png_chunk(type, data)
+      [data.bytesize].pack("N") + type + data + [Zlib.crc32(type + data)].pack("N")
     end
 
-    # Alege ordinea randurilor comparand pozitia verticala proiectata a
-    # obiectului (fractie 0 = sus) cu centrul gasit in imagine.
-    # Intoarce true / false, sau nil cand obiectul e prea aproape de mijloc.
-    def self.guess_bottom_up(box, height, projected_center_frac)
-      return nil if projected_center_frac.nil? || (projected_center_frac - 0.5).abs < 0.1
-      rowFrac = ((box[1] + box[3]) / 2.0) / height
-      (projected_center_frac - (1.0 - rowFrac)).abs < (projected_center_frac - rowFrac).abs
+    # PNG RGBA 8 biti, fara filtre.
+    def self.encode_png(width, height, rgba)
+      raw = String.new(capacity: (width * 4 + 1) * height, encoding: Encoding::BINARY)
+      rowBytes = width * 4
+      height.times { |y| raw << "\x00".b << rgba.byteslice(y * rowBytes, rowBytes) }
+      "\x89PNG\r\n\x1A\n".b +
+        png_chunk("IHDR", [width, height, 8, 6, 0, 0, 0].pack("NNCCCCC")) +
+        png_chunk("IDAT", Zlib::Deflate.deflate(raw, Zlib::BEST_COMPRESSION)) +
+        png_chunk("IEND", "".b)
     end
 
     def self.csv_lines(rows)

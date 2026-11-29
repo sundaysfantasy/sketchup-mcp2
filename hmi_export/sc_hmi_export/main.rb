@@ -8,7 +8,9 @@ module SCHmiExport
   OBJECT_RO = {
     "DisplaySky" => false, "DisplayGround" => false,
     "DrawHidden" => false, "DrawHiddenGeometry" => false, "DrawHiddenObjects" => false,
+    "DisplayFog" => false, "DisplayWatermarks" => false,
   }.freeze
+  SAVED_RO_KEYS = (OBJECT_RO.keys + ["BackgroundColor"]).freeze
 
   # Obiectele HMI: grupuri / componente cu numele de instanta HMI_<tip><nr>,
   # la orice adancime. path = instantele de la radacina pana la obiect inclusiv.
@@ -93,15 +95,6 @@ module SCHmiExport
     raise "write_image a esuat pentru #{file}" unless ok
   end
 
-  # Fractia verticala (0 = sus) a centrului obiectului, proiectat cu camera curenta.
-  # path include obiectul; centrul definitiei trecut prin toate transformarile.
-  def self.projected_center_frac(view, path)
-    tr = path.map(&:transformation).reduce(Geom::Transformation.new) { |a, b| a * b }
-    pt = view.screen_coords(path.last.definition.bounds.center.transform(tr))
-    return nil unless view.vpheight > 0
-    pt.y.to_f / view.vpheight
-  end
-
   def self.export(scene_name, width, height, out_dir)
     raise "Folderul trebuie sa fie sub C:\\Claude (ai dat: #{out_dir})" unless Logic.allowed_output?(out_dir)
     model = Sketchup.active_model
@@ -118,9 +111,8 @@ module SCHmiExport
     FileUtils.mkdir_p(tmp)
 
     savedCam = save_camera(view)
-    savedRo = save_ro(ro, OBJECT_RO.keys)
+    savedRo = save_ro(ro, SAVED_RO_KEYS)
     rows = []
-    bottomUp = nil
     log = []
     begin
       page = model.pages[scene_name]
@@ -140,63 +132,41 @@ module SCHmiExport
       end
 
       targets.each do |t|
-        raw = {}
-        frac = projected_center_frac(view, t[:path])
-        Logic.states_for(t[:type]).each do |state, color|
-          file = File.join(tmp, "#{Logic.safe_file_name("#{t[:tag]}_#{state}")}.png")
-          model.start_operation("HMI #{t[:tag]} #{state}", true)
-          begin
-            hide_others(model, t[:path])
-            paint(model, t[:inst], color) if color
-            apply_ro(ro, OBJECT_RO)
-            write(view, file, width, height, true)
-          ensure
-            model.abort_operation
-            apply_ro(ro, savedRo)
-          end
-          raw[state] = file
-        end
-
-        reps = raw.transform_values { |f| Sketchup::ImageRep.new(f) }
+        renders = {}
         box = nil
-        reps.each_value do |rep|
-          bpp = rep.bits_per_pixel / 8
-          raise "Imaginea nu are canal alfa (#{rep.bits_per_pixel} biti)" unless bpp == 4
-          stride = rep.width * bpp + rep.row_padding
-          box = Logic.union_box(box, Logic.alpha_bbox(rep.data, rep.width, rep.height, bpp, 3, stride))
+        Logic.states_for(t[:type]).each do |state, color|
+          base = File.join(tmp, Logic.safe_file_name("#{t[:tag]}_#{state}"))
+          pair = {}
+          [[:black, "#000000"], [:white, "#ffffff"]].each do |bgName, bgColor|
+            file = "#{base}_#{bgName}.bmp"
+            model.start_operation("HMI #{t[:tag]} #{state}", true)
+            begin
+              hide_others(model, t[:path])
+              paint(model, t[:inst], color) if color
+              apply_ro(ro, OBJECT_RO)
+              ro["BackgroundColor"] = Sketchup::Color.new(bgColor)
+              write(view, file, width, height, false)
+            ensure
+              model.abort_operation
+              apply_ro(ro, savedRo)
+            end
+            pair[bgName] = Logic.read_bmp(file)
+          end
+          renders[state] = pair
+          box = Logic.union_box(box, Logic.object_bbox(pair[:black], pair[:white]))
         end
         if box.nil?
           log << "#{t[:tag]}: nu se vede in cadru, sarit."
           next
         end
         box = Logic.pad_box(box, 2, width, height)
-        if bottomUp.nil?
-          bottomUp = Logic.guess_bottom_up(box, height, frac)
-          log << "Ordinea randurilor dedusa din #{t[:tag]}: #{bottomUp ? 'de jos in sus' : 'de sus in jos'}" unless bottomUp.nil?
-        end
-        t[:box] = box
-        t[:reps] = reps
-      end
-
-      if bottomUp.nil?
-        bottomUp = true
-        log << "Ordinea randurilor nu s-a putut deduce; am presupus de jos in sus. Verifica pozitiile Y."
-      end
-
-      targets.each do |t|
-        next unless t[:box]
-        box = t[:box]
         w = box[2] - box[0] + 1
         h = box[3] - box[1] + 1
-        y = Logic.top_y(box, height, bottomUp)
-        t[:reps].each do |state, rep|
-          bpp = rep.bits_per_pixel / 8
-          stride = rep.width * bpp + rep.row_padding
-          crop = Sketchup::ImageRep.new
-          crop.set_data(w, h, rep.bits_per_pixel, 0, Logic.crop_data(rep.data, bpp, stride, box))
+        renders.each do |state, pair|
           name = "#{Logic.safe_file_name("#{t[:tag]}_#{state}")}.png"
-          crop.save_file(File.join(out_dir, name))
-          rows << { tag: t[:tag], state: state, file: name, x: box[0], y: y, w: w, h: h }
+          png = Logic.encode_png(w, h, Logic.compose_rgba(pair[:black], pair[:white], box))
+          File.binwrite(File.join(out_dir, name), png)
+          rows << { tag: t[:tag], state: state, file: name, x: box[0], y: box[1], w: w, h: h }
         end
       end
 

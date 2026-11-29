@@ -1,4 +1,5 @@
 require "minitest/autorun"
+require "zlib"
 require_relative "../hmi_export/sc_hmi_export/logic"
 
 class TestHmiLogic < Minitest::Test
@@ -26,46 +27,79 @@ class TestHmiLogic < Minitest::Test
     refute L.allowed_output?("")
   end
 
-  # Imagine 6x4 BGRA cu padding 2 octeti pe rand; pixeli vizibili la (1,1) si (3,2).
-  def make_image
-    w = 6
-    h = 4
-    stride = w * 4 + 2
-    data = ("\x00".b * (stride * h))
-    [[1, 1], [3, 2]].each { |x, r| data.setbyte(r * stride + x * 4 + 3, 255); data.setbyte(r * stride + x * 4, 7) }
-    [data, w, h, stride]
+  # BMP 24 biti; pixels[y][x] = [r, g, b], y = 0 sus.
+  def bmp(pixels, top_down: false)
+    h = pixels.size
+    w = pixels[0].size
+    stride = ((w * 24 + 31) / 32) * 4
+    rows = pixels.map { |row| row.map { |r, g, b| [b, g, r].pack("C3") }.join.b + ("\x00" * (stride - w * 3)).b }
+    rows = rows.reverse unless top_down
+    data = rows.join.b
+    header = "BM".b + [54 + data.bytesize, 0, 54].pack("VVV") +
+             [40, w, top_down ? -h : h, 1, 24, 0, data.bytesize, 2835, 2835, 0, 0].pack("Vl<l<vvVVl<l<VV")
+    L::Bmp.new(header + data)
   end
 
-  def test_alpha_bbox_and_crop
-    data, w, h, stride = make_image
-    box = L.alpha_bbox(data, w, h, 4, 3, stride)
+  def scene(bg, w: 5, h: 4)
+    px = Array.new(h) { Array.new(w) { [bg, bg, bg] } }
+    px[1][1] = [200, 100, 50]                         # opac
+    px[2][3] = [(bg + 255) / 2, bg / 2, bg / 2]       # semitransparent rosu
+    px
+  end
+
+  def test_bmp_orientation
+    [false, true].each do |td|
+      b = bmp(scene(0), top_down: td)
+      assert_equal [5, 4], [b.width, b.height]
+      assert_equal [50, 100, 200], b.pixel(1, 1)
+      assert_equal [0, 0, 0], b.pixel(1, 2)
+    end
+  end
+
+  def test_bbox_and_alpha
+    black = bmp(scene(0))
+    white = bmp(scene(255), top_down: true)
+    box = L.object_bbox(black, white)
     assert_equal [1, 1, 3, 2], box
-    crop = L.crop_data(data, 4, stride, box)
-    assert_equal 3 * 4 * 2, crop.bytesize
-    assert_equal 255, crop.getbyte(3)          # (1,1) -> primul pixel
-    assert_equal 255, crop.getbyte(12 + 8 + 3) # (3,2) -> rand 2, coloana 3
-    assert_equal 7, crop.getbyte(12 + 8)
+    rgba = L.compose_rgba(black, white, box)
+    assert_equal 3 * 2 * 4, rgba.bytesize
+    assert_equal [200, 100, 50, 255], rgba.byteslice(0, 4).unpack("C4")
+    assert_equal [0, 0, 0, 0], rgba.byteslice(4, 4).unpack("C4")
+    r, g, b, a = rgba.byteslice(12 + 8, 4).unpack("C4")
+    assert_in_delta 128, a, 1
+    assert_in_delta 255, r, 2
+    assert_in_delta 0, g, 1
+    assert_in_delta 0, b, 1
   end
 
-  def test_alpha_bbox_empty
-    assert_nil L.alpha_bbox("\x00".b * 64, 4, 4, 4, 3, 16)
+  def test_bbox_empty
+    assert_nil L.object_bbox(bmp(Array.new(3) { Array.new(3) { [0, 0, 0] } }),
+                             bmp(Array.new(3) { Array.new(3) { [255, 255, 255] } }))
+  end
+
+  def test_black_object_on_black_row
+    px = Array.new(2) { Array.new(3) { [0, 0, 0] } }
+    pw = Array.new(2) { Array.new(3) { [255, 255, 255] } }
+    pw[1][2] = [0, 0, 0] # obiect negru opac
+    assert_equal [2, 1, 2, 1], L.object_bbox(bmp(px), bmp(pw))
+  end
+
+  def test_png_roundtrip
+    rgba = [1, 2, 3, 4, 5, 6, 7, 8].pack("C*") * 2
+    png = L.encode_png(2, 2, rgba)
+    assert_equal "\x89PNG\r\n\x1A\n".b, png.byteslice(0, 8)
+    assert_equal [2, 2, 8, 6], png.byteslice(16, 10).unpack("NNCC")
+    idatLen = png.byteslice(33, 4).unpack1("N")
+    assert_equal "IDAT", png.byteslice(37, 4)
+    raw = Zlib::Inflate.inflate(png.byteslice(41, idatLen))
+    assert_equal ("\x00".b + rgba.byteslice(0, 8)) * 2, raw
+    assert png.end_with?(L.png_chunk("IEND", "".b))
   end
 
   def test_union_and_pad
     assert_equal [0, 1, 5, 9], L.union_box([2, 1, 5, 3], [0, 4, 3, 9])
     assert_equal [1, 2], L.union_box(nil, [1, 2])
     assert_equal [0, 0, 9, 6], L.pad_box([1, 1, 8, 5], 2, 10, 7)
-  end
-
-  def test_top_y_and_orientation
-    box = [0, 10, 5, 19] # randurile 10..19 dintr-o imagine de 100
-    assert_equal 10, L.top_y(box, 100, false)
-    assert_equal 80, L.top_y(box, 100, true)
-    # obiect proiectat sus (0.15): imaginea il are la randurile 10..19 -> de sus in jos
-    assert_equal false, L.guess_bottom_up(box, 100, 0.15)
-    # obiect proiectat jos (0.85) -> sirul e de jos in sus
-    assert_equal true, L.guess_bottom_up(box, 100, 0.85)
-    assert_nil L.guess_bottom_up(box, 100, 0.55)
   end
 
   def test_csv
