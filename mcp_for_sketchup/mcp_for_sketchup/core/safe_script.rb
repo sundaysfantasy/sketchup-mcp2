@@ -33,7 +33,7 @@ module MCPforSketchUp
         Sketchup::ArcCurve Sketchup::Material Sketchup::Layer Sketchup::Color
         Sketchup::ConstructionLine Sketchup::ConstructionPoint Sketchup::Text
         Sketchup::Drawingelement Sketchup::Entity Sketchup::Entities Sketchup::Edge
-        Sketchup::Camera Sketchup::Page
+        Sketchup::Camera Sketchup::Page Sketchup::Style Sketchup::Styles
         Length X_AXIS Y_AXIS Z_AXIS ORIGIN IDENTITY
         Math Math::PI Math::E Float Float::INFINITY Integer Numeric Array Hash String
         StandardError ArgumentError RuntimeError TypeError
@@ -78,6 +78,11 @@ module MCPforSketchUp
         vpheight center screen_coords pickray field_of_view field_of_view=
         selected_page selected_page= update use_camera? use_camera= transition_time=
         delay_time= label
+
+        styles selected_style selected_style= active_style active_style_changed
+        update_selected_style purge_unused use_style? use_style= use_rendering_options?
+        use_rendering_options= use_shadow_info? use_shadow_info= use_hidden_layers?
+        use_hidden_layers= use_section_planes? use_section_planes= use_axes? use_axes=
 
         ents sel
 

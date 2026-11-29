@@ -461,7 +461,11 @@ async def run_script(
     follow-me sweeps (pipes, profiles), faces from points + pushpull, arrays
     and copies, transforms, solid ops, reading geometry back, camera and
     scenes (Sketchup::Camera.new, view.camera=, model.pages.add / update /
-    selected_page=; camera changes are not undoable). Write plain
+    selected_page=; camera changes are not undoable), styles (set
+    model.rendering_options keys, then model.styles.update_selected_style to
+    save them into the selected style; styles.selected_style = styles[name];
+    a brand-new style can only be made in the Styles window, add_style reads
+    files and is refused). Write plain
     Ruby with the SketchUp API. Locals provided: `model`, `ents`
     (model.active_entities), `sel` (model.selection). Units are inches; use
     `.mm` / `.to_mm` (e.g. `600.mm`, `edge.length.to_mm`). Angles: `90.degrees`.

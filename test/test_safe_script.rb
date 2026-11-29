@@ -81,6 +81,23 @@ class TestSafeScript < Minitest::Test
     RUBY
   end
 
+  def test_styles
+    ok <<~RUBY
+      styles = model.styles
+      ro = model.rendering_options
+      ro["DrawSilhouettes"] = false
+      ro["EdgeColorMode"] = 0
+      ro["ForegroundColor"] = Sketchup::Color.new(64, 64, 64)
+      styles.selected_style = styles["HMI_export"]
+      styles.update_selected_style
+      s = styles.active_style
+      s.name = "HMI_export"
+      s.description = "export HMI"
+      [s.name, styles.active_style_changed, styles.map(&:name)]
+    RUBY
+    bad "model.styles.add_style('C:/x.style', true)", /add_style/
+  end
+
   def test_misc_syntax
     ok <<~RUBY
       a, b = 1, 2
