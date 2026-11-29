@@ -5,12 +5,55 @@ require_relative "../hmi_export/sc_hmi_export/logic"
 class TestHmiLogic < Minitest::Test
   L = SCHmiExport::Logic
 
-  def test_parse_name
-    assert_equal({ tag: "P01", type: "P" }, L.parse_name("HMI_P01"))
-    assert_equal({ tag: "FT01", type: "FT" }, L.parse_name(" HMI_ft01 "))
-    assert_nil L.parse_name("P01")
-    assert_nil L.parse_name("HMI_")
-    assert_nil L.parse_name("HMI_P01_run")
+  def test_suggest_type
+    keys = %w[P MV SP* implicit]
+    assert_equal "MV", L.suggest_type("2MV01", keys)
+    assert_equal "SP*", L.suggest_type("1.3SPK", keys)
+    assert_equal "P", L.suggest_type("HMI_P01", keys)
+    assert_equal "implicit", L.suggest_type("1.1PIT01", keys)
+    assert_equal "PIT", L.suggest_type("1.1pit01", %w[PIT P implicit])
+    assert_equal "implicit", L.suggest_type("", keys)
+  end
+
+  def test_file_base
+    assert_equal "1.1PIT01", L.file_base(" 1.1PIT01 ")
+    assert_equal "2.1TH01-03", L.file_base("2.1TH01-03")
+    assert_equal "1LS01_-_04", L.file_base("1LS01 - 04")
+    assert_equal "Vana_s_t", L.file_base("Van\u0103 \u0219/\u021B")
+    assert_equal "a.b", L.file_base("..a..b..")
+    assert_equal "", L.file_base("...")
+    assert_equal "1.1PIT01_alarm.png", L.state_file("1.1PIT01", "alarm")
+    assert_equal "2MV01.png", L.state_file("2MV01", "")
+  end
+
+  def test_plan
+    prev = { "obiecte" => { "A" => { "tip" => "P" }, "B" => { "tip" => "-" }, "D" => { "tip" => "P" } } }
+    cur = { "A" => "P", "B" => "MV", "C" => "P" }
+    p1 = L.plan("tot", prev, cur)
+    assert_equal({ bg: true, render: %w[A B C], remove: %w[D], notes: [] }, p1)
+    p2 = L.plan("obiecte", prev, cur, %w[A X])
+    assert_equal true, p2[:bg]
+    assert_equal %w[A B C], p2[:render]
+    assert_equal %w[D], p2[:remove]
+    assert(p2[:notes].any? { |n| n.include?("X") })
+    same = { "A" => "P", "B" => "-", "D" => "P" }
+    p3 = L.plan("obiecte", prev, same, %w[B])
+    assert_equal({ bg: false, render: %w[B], remove: [], notes: [] }, p3)
+    assert_raises(RuntimeError) { L.plan("obiecte", prev, same, []) }
+    p4 = L.plan("fundal", prev, same)
+    assert_equal({ bg: true, render: [], remove: [], notes: [] }, p4)
+    assert_raises(RuntimeError) { L.plan("fundal", nil, same) }
+  end
+
+  def test_fingerprint
+    cam = { eye: [0, 0, 1.00001], target: [1, 0, 0], up: [0, 0, 1], persp: true, fov: 35.0 }
+    cfg = L::DEFAULT_CONFIG
+    a = L.fingerprint(cfg, cam)
+    b = L.fingerprint(cfg, cam.merge(eye: [0, 0, 1.0]))
+    assert_empty L.fingerprint_diff(a, b)
+    c = L.fingerprint(cfg.merge("latime" => 100), cam.merge(eye: [0, 0, 2]))
+    assert_equal %w[camera latimea], L.fingerprint_diff(a, c)
+    assert_equal 5, L.fingerprint_diff(nil, a).size
   end
 
   def test_states
@@ -21,9 +64,15 @@ class TestHmiLogic < Minitest::Test
     assert_equal [["x", nil]], L.states_for("P", stari)
   end
 
-  def test_prefix
-    assert_equal({ tag: "P01", type: "P" }, L.parse_name("SC_P01", "SC_"))
-    assert_nil L.parse_name("HMI_P01", "SC_")
+  def test_fara_stari_and_old_prefix_key
+    assert_equal [["", nil]], L.states_for(L::FARA_STARI)
+    cfg, errors = L.merge_config({ "prefix" => "HMI_" })
+    assert_empty errors
+    refute cfg.key?("prefix")
+    _, errors = L.merge_config({ "stari" => { "implicit" => [{ "nume" => "ok", "culoare" => nil }], "-" => [{ "nume" => "a", "culoare" => nil }] } })
+    assert_equal 1, errors.size
+    _, errors = L.merge_config({ "stari" => { "implicit" => [{ "nume" => "ok", "culoare" => nil }], "SP*" => [{ "nume" => "a", "culoare" => nil }] } })
+    assert_empty errors
   end
 
   def test_config_defaults_and_override
@@ -38,9 +87,9 @@ class TestHmiLogic < Minitest::Test
   end
 
   def test_config_errors
-    _, errors = L.merge_config({ "latime" => "mare", "prefix" => "", "fundal_transparent" => "da",
+    _, errors = L.merge_config({ "latime" => "mare", "fundal_transparent" => "da",
                                  "stari" => { "implicit" => [{ "nume" => "ok", "culoare" => "rosu" }, { "nume" => "ok", "culoare" => nil }] } })
-    assert_equal 5, errors.size, errors.inspect
+    assert_equal 4, errors.size, errors.inspect
     _, errors = L.merge_config({ "stari" => { "P" => [] } })
     assert_equal 1, errors.size
   end
@@ -202,7 +251,9 @@ class TestHmiLogic < Minitest::Test
   end
 
   def test_csv
-    lines = L.csv_lines([{ tag: "P01", state: "run", file: "P01_run.png", x: 1, y: 2, w: 3, h: 4 }])
-    assert_equal "P01;run;P01_run.png;1;2;3;4", lines[1]
+    lines = L.csv_lines([{ "obiect" => "1.1PIT01", "stare" => "run", "fisier" => "1.1PIT01_run.png", "x" => 1, "y" => 2, "latime" => 3, "inaltime" => 4 },
+                         { "obiect" => "a;b", "stare" => "", "fisier" => "a_b.png", "x" => 0, "y" => 0, "latime" => 1, "inaltime" => 1 }])
+    assert_equal "1.1PIT01;run;1.1PIT01_run.png;1;2;3;4", lines[1]
+    assert_equal "a_b;;a_b.png;0;0;1;1", lines[2]
   end
 end

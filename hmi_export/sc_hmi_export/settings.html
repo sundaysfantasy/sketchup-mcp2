@@ -10,19 +10,59 @@
   .hint { color: #777; font-size: 11px; }
   table { border-collapse: collapse; width: 100%; }
   th, td { border-bottom: 1px solid #ddd; padding: 3px 4px; text-align: left; }
+  th { background: #f4f4f4; position: sticky; top: 0; }
   td input[type=text] { width: 100%; }
-  .buttons { margin-top: 14px; display: flex; gap: 8px; }
-  button { padding: 5px 14px; }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid #bbb; margin-bottom: 10px; }
+  .tab { padding: 5px 14px; cursor: pointer; border: 1px solid #bbb; border-bottom: none; background: #eee; border-radius: 3px 3px 0 0; }
+  .tab.on { background: #fff; font-weight: 600; margin-bottom: -1px; }
+  .page { display: none; }
+  .page.on { display: block; }
+  .tools { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; flex-wrap: wrap; }
+  .tools input[type=text] { width: 200px; }
+  #objWrap { max-height: 420px; overflow-y: auto; border: 1px solid #ddd; }
+  #obj td.nume { cursor: pointer; color: #036; }
+  #obj td.nume:hover { text-decoration: underline; }
+  #obj td.cale { color: #888; font-size: 11px; }
+  #obj tr.off td.nume { color: #888; }
+  .badge { font-size: 10px; padding: 0 4px; border-radius: 3px; margin-left: 4px; }
+  .nou { background: #fff3c4; color: #7a5b00; }
+  .buttons { margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap; }
+  button { padding: 5px 12px; }
   #msg { margin-top: 10px; white-space: pre-wrap; }
   .err { color: #b00; }
+  .ok { color: #070; }
   #prog { margin-top: 12px; display: none; }
   #bar { height: 18px; background: #e4e4e4; border-radius: 3px; overflow: hidden; }
   #fill { height: 100%; width: 0; background: #2e8b57; transition: width .15s; }
   #progText { margin-top: 4px; font-size: 12px; }
-  .ok { color: #070; }
 </style>
 </head>
 <body>
+<div class="tabs">
+  <div class="tab on" data-page="pObj">Obiecte</div>
+  <div class="tab" data-page="pSet">Setari</div>
+</div>
+
+<div class="page on" id="pObj">
+  <div class="tools">
+    <input type="text" id="filter" placeholder="Cauta dupa nume...">
+    <label><input type="checkbox" id="onlyExp"> doar bifate</label>
+    <button onclick="sketchup.refresh()">Reincarca lista</button>
+    <button onclick="sketchup.selkeys('export')" title="Bifeaza la Export obiectele selectate in SketchUp">Export = selectia</button>
+    <button onclick="sketchup.selkeys('refa')" title="Bifeaza la Refa obiectele bifate la Export aflate in selectia din SketchUp (inclusiv in grupurile selectate)">Refa = selectia</button>
+    <button onclick="clearRefa()">Goleste Refa</button>
+  </div>
+  <div id="objWrap">
+  <table id="obj">
+    <thead><tr><th style="width:50px">Export</th><th style="width:40px">Refa</th><th>Nume</th><th style="width:150px">Stari</th><th>In interiorul</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  </div>
+  <div class="hint" id="objInfo"></div>
+  <div class="hint">Export = obiectul are imagini proprii si e scos din fundal. Refa = obiectele refacute la "Export obiecte bifate la Refa". Click pe nume = il selecteaza in model.</div>
+</div>
+
+<div class="page" id="pSet">
 <div class="grid">
   <label>Scena (camera)</label>
   <select id="scena"></select>
@@ -36,23 +76,24 @@
   <input type="checkbox" id="fundal_transparent" style="justify-self:start">
   <label>Margine obiect (px)</label>
   <input type="number" id="margine_px">
-  <label>Prefix nume obiecte</label>
-  <input type="text" id="prefix">
   <label>Folder iesire</label>
   <div><input type="text" id="folder"><div class="hint">{model} = numele fisierului .skp; trebuie sa fie sub C:\Claude</div></div>
 </div>
 
 <h3>Stari pe tip de obiect</h3>
-<div class="hint">Tip = literele din nume (HMI_<b>P</b>01). "implicit" se foloseste pentru tipurile fara rand propriu. Fara bifa la culoare = culorile din model.</div>
+<div class="hint">Tipul se alege pe fiecare obiect, in lista. Pentru obiectele noi se propune tipul dupa literele din nume (1.1<b>PIT</b>01 &rarr; PIT); * si ? merg ca wildcard (SP* acopera SPZ, SPK). "implicit" e pentru restul. Fara bifa la culoare = culorile din model.</div>
 <table>
   <thead><tr><th style="width:80px">Tip</th><th>Stare</th><th style="width:150px">Culoare</th><th style="width:30px"></th></tr></thead>
   <tbody id="stari"></tbody>
 </table>
 <button onclick="addRow({tip:'', nume:'', culoare:null})" style="margin-top:6px">+ Stare</button>
+</div>
 
 <div class="buttons">
   <button id="bSave" onclick="send('save')">Salveaza</button>
-  <button id="bExport" onclick="send('export')"><b>Salveaza si exporta</b></button>
+  <button id="bTot" onclick="send('tot')"><b>Export complet</b></button>
+  <button id="bObj" onclick="send('obiecte')">Export obiecte bifate la Refa</button>
+  <button id="bBg" onclick="send('fundal')">Export doar fundal</button>
   <button id="bCancel" onclick="sketchup.cancel()" style="display:none">Opreste exportul</button>
   <button onclick="sketchup.close()">Inchide</button>
 </div>
@@ -63,6 +104,17 @@
 <div id="msg"></div>
 
 <script>
+var objects = [];
+var last = { obiecte: [] };
+var FARA = '-';
+
+document.querySelectorAll('.tab').forEach(function (t) {
+  t.onclick = function () {
+    document.querySelectorAll('.tab').forEach(function (x) { x.classList.toggle('on', x === t); });
+    document.querySelectorAll('.page').forEach(function (p) { p.classList.toggle('on', p.id === t.dataset.page); });
+  };
+});
+
 function opt(sel, value, text) {
   var o = document.createElement('option'); o.value = value; o.textContent = text; sel.appendChild(o);
 }
@@ -81,8 +133,20 @@ function addRow(r) {
   c.value = has ? r.culoare : '#ff0000';
   c.disabled = !has;
   tr.querySelector('.are').onchange = function () { c.disabled = !this.checked; };
-  tr.querySelector('button').onclick = function () { tr.remove(); };
+  tr.querySelector('.tip').onchange = renderObjects;
+  tr.querySelector('button').onclick = function () { tr.remove(); renderObjects(); };
   document.getElementById('stari').appendChild(tr);
+}
+// Tipurile din tabelul de stari (cum sunt acum in fereastra).
+function typeKeys() {
+  var keys = [];
+  document.querySelectorAll('#stari .tip').forEach(function (i) {
+    var t = i.value.trim();
+    if (t.toLowerCase() === 'implicit') t = 'implicit'; else t = t.toUpperCase();
+    if (t && keys.indexOf(t) < 0) keys.push(t);
+  });
+  if (keys.indexOf('implicit') < 0) keys.push('implicit');
+  return keys;
 }
 // Apelata din Ruby: cfg = setarile, pages / styles = listele din model.
 function load(cfg, pages, styles) {
@@ -98,14 +162,89 @@ function load(cfg, pages, styles) {
   styles.forEach(function (n) { opt(stil, n, n); });
   if (cfg.stil && styles.indexOf(cfg.stil) < 0) opt(stil, cfg.stil, cfg.stil + ' (nu exista in model)');
   stil.value = cfg.stil;
-  ['latime', 'inaltime', 'margine_px', 'prefix', 'folder'].forEach(function (k) {
+  ['latime', 'inaltime', 'margine_px', 'folder'].forEach(function (k) {
     document.getElementById(k).value = cfg[k];
   });
   document.getElementById('supersampling').value = String(cfg.supersampling);
   document.getElementById('fundal_transparent').checked = cfg.fundal_transparent;
   document.getElementById('stari').innerHTML = '';
   cfg.rows.forEach(addRow);
+  renderObjects();
 }
+// Apelata din Ruby: lista obiectelor numite si ultimul export din folder.
+// Bifele Refa si modificarile nesalvate se pastreaza dupa cheie.
+function loadObjects(list, lastInfo) {
+  var old = {};
+  objects.forEach(function (o) { old[o.key] = o; });
+  objects = list.map(function (o) {
+    var p = old[o.key];
+    return {
+      key: o.key, nume: o.nume, cale: o.cale, sugestie: o.sugestie,
+      export: p ? p.export : o.export,
+      tip: p ? p.tip : (o.tip || o.sugestie),
+      refa: p ? p.refa : false
+    };
+  });
+  lastExport(lastInfo);
+}
+function lastExport(info) {
+  last = info || { obiecte: [] };
+  var n = objects.filter(function (o) { return o.export; }).length;
+  document.getElementById('objInfo').textContent = objects.length + ' obiecte cu nume, ' + n + ' bifate la Export. ' +
+    (last.data ? 'Ultimul export: ' + last.data + ', ' + last.obiecte.length + ' obiecte, in ' + last.folder + '.' : 'Niciun export in folder.');
+  renderObjects();
+}
+function renderObjects() {
+  var tb = document.querySelector('#obj tbody');
+  tb.innerHTML = '';
+  var f = document.getElementById('filter').value.trim().toLowerCase();
+  var only = document.getElementById('onlyExp').checked;
+  var keys = typeKeys();
+  objects.forEach(function (o) {
+    if (f && o.nume.toLowerCase().indexOf(f) < 0) return;
+    if (only && !o.export) return;
+    var tr = document.createElement('tr');
+    if (!o.export) tr.className = 'off';
+    tr.innerHTML = '<td><input type="checkbox" class="e"></td><td><input type="checkbox" class="r"></td>' +
+      '<td class="nume"></td><td><select class="t"></select></td><td class="cale"></td>';
+    var e = tr.querySelector('.e'), r = tr.querySelector('.r'), t = tr.querySelector('.t');
+    e.checked = o.export;
+    r.checked = o.refa; r.disabled = !o.export;
+    var nm = tr.querySelector('.nume');
+    nm.textContent = o.nume;
+    if (o.export && last.data && last.obiecte.indexOf(o.nume) < 0) {
+      var b = document.createElement('span'); b.className = 'badge nou'; b.textContent = 'nou'; nm.appendChild(b);
+    }
+    nm.onclick = function () { sketchup.pick(o.key); };
+    tr.querySelector('.cale').textContent = o.cale;
+    keys.forEach(function (k) { opt(t, k, k); });
+    opt(t, FARA, '(fara stari)');
+    if (o.tip && keys.indexOf(o.tip) < 0 && o.tip !== FARA) opt(t, o.tip, o.tip + ' (nu exista)');
+    t.value = o.tip;
+    t.disabled = !o.export;
+    e.onchange = function () { o.export = e.checked; if (!o.export) o.refa = false; renderObjects(); updateCount(); };
+    r.onchange = function () { o.refa = r.checked; };
+    t.onchange = function () { o.tip = t.value; };
+    tb.appendChild(tr);
+  });
+}
+function updateCount() { lastExport(last); }
+function clearRefa() { objects.forEach(function (o) { o.refa = false; }); renderObjects(); }
+// Raspunsul la "Export = selectia" / "Refa = selectia".
+function applySelection(which, keys) {
+  var n = 0;
+  objects.forEach(function (o) {
+    if (keys.indexOf(o.key) < 0) return;
+    if (which === 'export') { if (!o.export) { o.export = true; n++; } }
+    else if (o.export) { o.refa = true; n++; }
+  });
+  renderObjects(); updateCount();
+  message(n + (which === 'export' ? ' obiecte bifate la Export.' : ' obiecte bifate la Refa.') +
+    (keys.length === 0 ? ' Nu e selectat niciun obiect cu nume.' : ''), '');
+}
+document.getElementById('filter').oninput = renderObjects;
+document.getElementById('onlyExp').onchange = renderObjects;
+
 function collect() {
   var rows = [];
   document.querySelectorAll('#stari tr').forEach(function (tr) {
@@ -123,18 +262,18 @@ function collect() {
     stil: document.getElementById('stil').value,
     fundal_transparent: document.getElementById('fundal_transparent').checked,
     margine_px: parseInt(document.getElementById('margine_px').value, 10),
-    prefix: document.getElementById('prefix').value,
     folder: document.getElementById('folder').value,
-    rows: rows
+    rows: rows,
+    obiecte: objects.map(function (o) { return { key: o.key, export: o.export, tip: o.tip }; }),
+    refa: objects.filter(function (o) { return o.export && o.refa; }).map(function (o) { return o.key; })
   };
 }
 function send(action) {
-  message(action === 'export' ? 'Pornesc exportul...' : 'Salvez...', '');
+  message(action === 'save' ? 'Salvez...' : 'Pornesc exportul...', '');
   sketchup.submit(action, JSON.stringify(collect()));
 }
 function running(on) {
-  document.getElementById('bSave').disabled = on;
-  document.getElementById('bExport').disabled = on;
+  ['bSave', 'bTot', 'bObj', 'bBg'].forEach(function (id) { document.getElementById(id).disabled = on; });
   document.getElementById('bCancel').style.display = on ? '' : 'none';
   if (on) { document.getElementById('prog').style.display = 'block'; message('Nu modifica modelul in timpul exportului.', ''); }
 }

@@ -1,4 +1,5 @@
 require 'fileutils'
+require 'json'
 
 module SCHmiExport
   # Exportul impartit in pasi mici. Fiecare pas ruleaza intr-un UI.start_timer
@@ -8,10 +9,13 @@ module SCHmiExport
     BLACK = [0, 0, 0].freeze
     WHITE = [255, 255, 255].freeze
 
-    attr_reader :total, :done, :log, :out_dir, :rows
+    attr_reader :total, :done, :log, :out_dir, :rows, :plan, :mode, :rendered
 
-    def initialize(cfg)
+    # mode: "tot" | "obiecte" | "fundal"; refa = numele obiectelor de refacut
+    # (doar la "obiecte").
+    def initialize(cfg, mode = "tot", refa = [])
       @cfg = cfg
+      @mode = mode
       @model = Sketchup.active_model
       @view = @model.active_view
       @ro = @model.rendering_options
@@ -24,12 +28,7 @@ module SCHmiExport
       @out_dir = Logic.output_dir(cfg["folder"], @model.title)
       raise "Folderul trebuie sa fie sub C:\\Claude (ai dat: #{@out_dir})" unless Logic.allowed_output?(@out_dir)
 
-      @targets = SCHmiExport.find_targets(@model.entities, [], [], cfg["prefix"])
-      raise "Nu am gasit obiecte cu numele de instanta #{cfg['prefix']}<tip><nr> (ex. #{cfg['prefix']}P01). Se seteaza in Entity Info -> Instance." if @targets.empty?
-      tags = @targets.map { |t| t[:tag] }
-      dups = tags.select { |t| tags.count(t) > 1 }.uniq
-      raise "Nume HMI duplicate: #{dups.join(', ')}" unless dups.empty?
-
+      @targets = SCHmiExport.export_targets(@model)
       @styles = @model.styles
       @exportStyle = nil
       unless cfg["stil"].empty?
@@ -38,7 +37,28 @@ module SCHmiExport
       end
 
       @log = []
+      page = @model.pages[cfg["scena"]]
+      if page
+        @exportCam = SCHmiExport.save_camera_of(page.camera)
+      else
+        @exportCam = SCHmiExport.save_camera(@view)
+        @log << "Scena '#{cfg['scena']}' nu exista; am folosit camera curenta."
+      end
+      @fingerprint = Logic.fingerprint(cfg, @exportCam)
+      @prev = SCHmiExport.read_manifest(@out_dir)
+      if mode != "tot" && @prev
+        diff = Logic.fingerprint_diff(@prev["amprenta"], @fingerprint)
+        unless diff.empty?
+          raise "Fata de ultimul export s-a schimbat: #{diff.join(', ')}. Pozitiile nu s-ar mai potrivi; fa export complet."
+        end
+      end
+      current = @targets.map { |t| [t[:name], t[:tip]] }.to_h
+      @plan = Logic.plan(mode, @prev, current, refa)
+      @log.concat(@plan[:notes])
+      @log << "Niciun obiect bifat la Export: am exportat doar fundalul." if @targets.empty?
+
       @rows = []
+      @objects = {}
       @steps = build_steps
       @total = @steps.size
       @done = 0
@@ -74,16 +94,20 @@ module SCHmiExport
     private
 
     def build_steps
-      steps = [{ kind: :bg_render, args: [], label: "Fundal: randare" },
-               { kind: :bg_process, args: [], label: "Fundal: calcul transparenta" }]
-      @targets.each do |t|
-        Logic.states_for(t[:type], @cfg["stari"]).each do |state, color|
-          steps << { kind: :obj_render, args: [t, state, color], label: "#{t[:tag]} #{state}: randare" }
-          steps << { kind: :obj_process, args: [t, state], label: "#{t[:tag]} #{state}: decupare" }
-        end
-        steps << { kind: :obj_write, args: [t], label: "#{t[:tag]}: scriere PNG" }
+      steps = []
+      if @plan[:bg]
+        steps << { kind: :bg_render, args: [], label: "Fundal: randare" }
+        steps << { kind: :bg_process, args: [], label: "Fundal: calcul transparenta" }
       end
-      steps << { kind: :write_csv, args: [], label: "pozitii.csv" }
+      @targets.select { |t| @plan[:render].include?(t[:name]) }.each do |t|
+        Logic.states_for(t[:tip], @cfg["stari"]).each do |state, color|
+          what = state.empty? ? t[:name] : "#{t[:name]} #{state}"
+          steps << { kind: :obj_render, args: [t, state, color], label: "#{what}: randare" }
+          steps << { kind: :obj_process, args: [t, state], label: "#{what}: decupare" }
+        end
+        steps << { kind: :obj_write, args: [t], label: "#{t[:name]}: scriere PNG" }
+      end
+      steps << { kind: :write_result, args: [], label: "pozitii.csv" }
       steps
     end
 
@@ -103,13 +127,6 @@ module SCHmiExport
       end
       @savedRo = SCHmiExport.save_ro(@ro, SCHmiExport::SAVED_RO_KEYS)
       @savedCam = SCHmiExport.save_camera(@view)
-      page = @model.pages[@cfg["scena"]]
-      if page
-        @exportCam = SCHmiExport.save_camera_of(page.camera)
-      else
-        @exportCam = @savedCam
-        @log << "Scena '#{@cfg['scena']}' nu exista; am folosit camera curenta."
-      end
     end
 
     # Camera se pune la fiecare randare: intre pasi se poate misca vederea.
@@ -149,8 +166,8 @@ module SCHmiExport
 
     def obj_render(t, state, color)
       use_export_camera
-      base = File.join(@tmp, Logic.safe_file_name("#{t[:tag]}_#{state}"))
-      @pair = SCHmiExport.render_cutout(@model, @view, @ro, @savedRo, base, @bigW, @bigH, "HMI #{t[:tag]} #{state}") do
+      base = File.join(@tmp, "obj_#{@done}")
+      @pair = SCHmiExport.render_cutout(@model, @view, @ro, @savedRo, base, @bigW, @bigH, "HMI #{t[:name]} #{state}") do
         SCHmiExport.hide_others(@model, t[:path])
         SCHmiExport.paint(@model, t[:inst], color) if color
       end
@@ -170,24 +187,59 @@ module SCHmiExport
     end
 
     def obj_write(t)
+      old = @prev && @prev["obiecte"][t[:name]]
+      delete_files(old["fisiere"]) if old
+      files = []
+      @objects[t[:name]] = { "tip" => t[:tip], "fisiere" => files }
       box = t[:box]
       if box.nil?
-        @log << "#{t[:tag]}: nu se vede in cadru, sarit."
+        @log << "#{t[:name]}: nu se vede in cadru, sarit."
         return
       end
-      @log << "#{t[:tag]}: obiectul ocupa tot cadrul; probabil fundalul nu s-a putut elimina." if box == @full
+      @log << "#{t[:name]}: obiectul ocupa tot cadrul; probabil fundalul nu s-a putut elimina." if box == @full
       w = box[2] - box[0] + 1
       h = box[3] - box[1] + 1
       t[:renders].each do |state, (rb, rw)|
-        name = "#{Logic.safe_file_name("#{t[:tag]}_#{state}")}.png"
+        name = Logic.state_file(t[:base], state)
         File.binwrite(File.join(@out_dir, name), Logic.encode_png(w, h, Logic.compose_rgba(rb, rw, box)))
-        @rows << { tag: t[:tag], state: state, file: name, x: box[0], y: box[1], w: w, h: h }
+        files << name
+        @rows << { "obiect" => t[:name], "stare" => state, "fisier" => name, "x" => box[0], "y" => box[1], "latime" => w, "inaltime" => h }
       end
       t[:renders] = nil
     end
 
-    def write_csv
-      File.write(File.join(@out_dir, "pozitii.csv"), Logic.csv_lines(@rows).join("\r\n") + "\r\n")
+    # Sterge doar fisiere .png din folderul de iesire, dupa nume simplu.
+    def delete_files(names)
+      Array(names).each do |n|
+        f = File.basename(n.to_s)
+        next unless f.downcase.end_with?(".png") && f != "BG.png"
+        path = File.join(@out_dir, f)
+        File.delete(path) if File.file?(path)
+      end
+    end
+
+    # pozitii.csv si manifestul: obiectele nerefacute isi pastreaza randurile.
+    def write_result
+      @plan[:remove].each { |n| delete_files(@prev["obiecte"][n]["fisiere"]) }
+      prevRows = @prev ? Array(@prev["randuri"]) : []
+      rows = []
+      objects = {}
+      @targets.each do |t|
+        n = t[:name]
+        if @objects.key?(n)
+          objects[n] = @objects[n]
+          rows.concat(@rows.select { |r| r["obiect"] == n })
+        else
+          objects[n] = @prev["obiecte"][n]
+          rows.concat(prevRows.select { |r| r["obiect"] == n })
+        end
+      end
+      File.write(File.join(@out_dir, "pozitii.csv"), Logic.csv_lines(rows).join("\r\n") + "\r\n")
+      manifest = { "data" => Time.now.strftime("%Y-%m-%d %H:%M"), "amprenta" => @fingerprint,
+                   "obiecte" => objects, "randuri" => rows }
+      File.write(File.join(@out_dir, Logic::MANIFEST), JSON.pretty_generate(manifest))
+      @rows = rows
+      @rendered = @objects.size
     end
 
     def finish!

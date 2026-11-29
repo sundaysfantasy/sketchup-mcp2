@@ -4,30 +4,45 @@ Exporta imagini PNG pentru ecrane HMI 3D (EasyBuilder): un fundal si cate o imag
 
 ## Folosire
 
-1. Obiectele HMI sunt grupuri sau componente cu numele de instanta `HMI_<tip><nr>` (Entity Info -> Instance), de exemplu `HMI_P01`, `HMI_FT02`. Tipul (`P`, `FT` ...) alege lista de stari.
-2. Camera vine din scena setata in configurare (implicit `HMI`); daca scena lipseste, se foloseste camera curenta.
-3. Extensions -> HMI Export -> Export (deschide fereastra si porneste exportul cu setarile salvate) sau Setari... (fereastra cu toate setarile si butonul Salveaza si exporta).
+1. Da nume de instanta obiectelor (Entity Info -> Instance), in orice conventie: `1.1PIT01`, `2MV01`, `HMI_P01`.
+2. Extensions -> HMI Export -> Obiecte si setari... In tab-ul **Obiecte** apar toate grupurile si componentele cu nume, de la orice adancime:
+   - **Export**: obiectul primeste imagini proprii si e scos din fundal. Ce nu e bifat ramane in fundal.
+   - **Stari**: tipul din tabelul de stari, sau `(fara stari)` = o singura imagine in culorile din model. La bifare se propune tipul dupa primul grup de litere din nume care are rand in tabel (`1.1PIT01` -> `PIT`; `SP*` acopera `SPZ`, `SPK`).
+   - **Refa**: obiectele refacute la exportul partial.
+   - Click pe nume = selectie in model; `Export = selectia` / `Refa = selectia` iau obiectele din selectia SketchUp (Refa si din interiorul grupurilor selectate).
+   - Bifele si tipurile se salveaza in model, ca atribute pe instante (dictionarul `SC_HMI`), deci merg cu fisierul .skp.
+3. Camera vine din scena setata (implicit `HMI`); daca scena lipseste, se foloseste camera curenta.
+4. Butoane de export:
+   - **Export complet**: fundal si toate obiectele bifate.
+   - **Export obiecte bifate la Refa**: doar imaginile lor si randurile lor din `pozitii.csv`; restul fisierelor raman.
+   - **Export doar fundal**: dupa o modificare in model care nu e obiect bifat.
+
+   La exportul partial: daca s-au schimbat camera, rezolutia, supersampling sau stilul fata de ultimul export, extensia refuza (pozitiile nu s-ar mai potrivi). Obiectele bifate sau debifate de la ultimul export si cele cu tip schimbat se refac automat, iar fundalul se reface cand se schimba lista. Fisierele obiectelor scoase din export se sterg.
+
+Extensions -> HMI Export -> Export complet porneste direct exportul complet.
 
 Exportul ruleaza pe pasi (randare / decupare pe fiecare obiect si stare), cu bara de progres si buton Opreste in fereastra. Nu modifica modelul cat ruleaza.
 
-Modelul nu se modifica: ascunderea si recolorarea se fac in operatii anulate imediat dupa fiecare randare.
+Ascunderea si recolorarea se fac in operatii anulate imediat dupa fiecare randare; singura modificare in model e salvarea bifelor (un pas de Undo).
+
+Reguli: numele obiectelor bifate trebuie sa fie unice si sa dea nume de fisier diferite; un obiect bifat nu poate fi in interiorul altui obiect bifat.
 
 ## Iesire
 
-- `BG.png`: cadrul intreg, fara obiectele HMI (transparent daca `fundal_transparent` e true).
-- `<TAG>_<stare>.png`: decupate, toate starile unui obiect au aceeasi pozitie si marime.
-- `pozitii.csv`: `obiect;stare;fisier;x;y;latime;inaltime`, x/y fata de coltul stanga-sus al fundalului.
+- `BG.png`: cadrul intreg, fara obiectele bifate (transparent daca `fundal_transparent` e true).
+- `<nume>_<stare>.png` (sau `<nume>.png` fara stari): decupate, toate starile unui obiect au aceeasi pozitie si marime. In numele de fisier diacriticele se elimina, iar caracterele care nu sunt litera, cifra, `.`, `_` sau `-` devin `_`.
+- `pozitii.csv`: `obiect;stare;fisier;x;y;latime;inaltime`, x/y fata de coltul stanga-sus al fundalului; `obiect` = numele din model.
+- `export_hmi.json`: starea ultimului export (amprenta cadrului, obiecte, fisiere), folosita la exportul partial.
 
 ## Configurare
 
-Setarile se editeaza din fereastra Extensions -> HMI Export -> Setari... si se salveaza in `C:\Claude\HMI\hmi_export.json`. Cheile lipsa iau valoarea implicita.
+Setarile se editeaza in tab-ul Setari si se salveaza in `C:\Claude\HMI\hmi_export.json`. Cheile lipsa iau valoarea implicita.
 
 | Cheie | Implicit | Ce face |
 |---|---|---|
 | `scena` | `HMI` | scena din care se ia camera |
 | `latime`, `inaltime` | 1536, 864 | marimea cadrului in pixeli |
 | `folder` | `C:/Claude/HMI/{model}` | folderul de iesire; `{model}` = numele fisierului .skp; trebuie sa fie sub `C:\Claude` |
-| `prefix` | `HMI_` | prefixul numelui de instanta |
 | `fundal_transparent` | `true` | cer si culoarea de fundal eliminate din `BG.png` |
 | `margine_px` | 2 | margine in jurul fiecarui obiect decupat |
 | `stil` | gol | stil SketchUp folosit doar la export (gol = stilul curent); stilul initial se pune la loc dupa export |
@@ -42,7 +57,7 @@ Setarile se editeaza din fereastra Extensions -> HMI Export -> Setari... si se s
 }
 ```
 
-Tipurile fara intrare proprie folosesc `implicit`.
+Tipul poate contine `*` si `?` (wildcard, doar pentru propunerea automata). Obiectele cu un tip care nu exista in tabel folosesc `implicit`.
 
 ## Cum se obtine transparenta
 

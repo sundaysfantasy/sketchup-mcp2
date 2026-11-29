@@ -6,6 +6,12 @@ module SCHmiExport
   module Logic
     OUTPUT_ROOT = "C:/Claude"
     CONFIG_PATH = "C:/Claude/HMI/hmi_export.json"
+    # Lista obiectelor de exportat se tine in model, ca atribute pe instante.
+    ATTR_DICT = "SC_HMI"
+    # Tip special: o singura imagine, culorile din model.
+    FARA_STARI = "-"
+    # Starea exportului (amprenta cadrului, obiecte, fisiere), in folderul de iesire.
+    MANIFEST = "export_hmi.json"
 
     # Setarile implicite; fisierul de configurare le suprascrie cheie cu cheie.
     # culoare null = materialele originale ale modelului.
@@ -14,7 +20,6 @@ module SCHmiExport
       "latime" => 1536,
       "inaltime" => 864,
       "folder" => "C:/Claude/HMI/{model}",
-      "prefix" => "HMI_",
       "fundal_transparent" => true,
       "margine_px" => 2,
       "supersampling" => 2,
@@ -33,11 +38,13 @@ module SCHmiExport
     }.freeze
 
     COLOR_RE = /\A#[0-9a-fA-F]{6}\z/
+    TYPE_RE = /\A[A-Za-z0-9_*?]+\z/
 
     # Combina fisierul cu valorile implicite si verifica tot; intoarce [config, erori].
     def self.merge_config(user)
       user = {} unless user.is_a?(Hash)
-      cfg = DEFAULT_CONFIG.merge(user)
+      # Cheile necunoscute (ex. "prefix" din versiunile vechi) se ignora.
+      cfg = DEFAULT_CONFIG.merge(user.select { |k, _| DEFAULT_CONFIG.key?(k) })
       errors = []
       %w[latime inaltime].each do |k|
         errors << "#{k} trebuie sa fie intreg intre 64 si 8192" unless cfg[k].is_a?(Integer) && cfg[k].between?(64, 8192)
@@ -48,7 +55,6 @@ module SCHmiExport
          [cfg["latime"], cfg["inaltime"]].max * cfg["supersampling"] > 8192
         errors << "latime/inaltime x supersampling depaseste 8192 px"
       end
-      errors << "prefix trebuie sa fie text nevid, doar litere, cifre si _" unless cfg["prefix"].is_a?(String) && cfg["prefix"].match?(/\A[A-Za-z0-9_]+\z/)
       errors << "fundal_transparent trebuie sa fie true sau false" unless [true, false].include?(cfg["fundal_transparent"])
       errors << "scena trebuie sa fie text" unless cfg["scena"].is_a?(String)
       errors << "stil trebuie sa fie text (gol = stilul curent)" unless cfg["stil"].is_a?(String)
@@ -58,6 +64,10 @@ module SCHmiExport
         errors << "stari trebuie sa aiba cel putin lista \"implicit\""
       else
         stari.each do |tip, lista|
+          unless tip == "implicit" || tip.to_s.match?(TYPE_RE)
+            errors << "tip de obiect gresit #{tip.inspect}: doar litere, cifre, _ si * ? ca wildcard"
+            next
+          end
           unless lista.is_a?(Array) && !lista.empty?
             errors << "stari.#{tip}: lista goala sau gresita"
             next
@@ -76,17 +86,92 @@ module SCHmiExport
       [cfg, errors]
     end
 
-    # "HMI_P01" -> {tag: "P01", type: "P"}; orice alt nume -> nil.
-    def self.parse_name(name, prefix = "HMI_")
-      m = /\A#{Regexp.escape(prefix)}([A-Za-z]+)(\d*)\z/.match(name.to_s.strip)
-      return nil unless m
-      { tag: "#{m[1].upcase}#{m[2]}", type: m[1].upcase }
+    # Tipul propus pentru un obiect dupa nume: primul grup de litere care are
+    # rand in tabelul de stari (exact, apoi cu wildcard), altfel "implicit".
+    # "1.1PIT01" -> "PIT"; "2MV01" -> "MV"; "1.3SPK" -> "SP*" daca exista.
+    def self.suggest_type(name, keys)
+      keys = keys.map(&:to_s).reject { |k| k == "implicit" }
+      runs = name.to_s.scan(/[A-Za-z]+/).map(&:upcase)
+      runs.each do |r|
+        k = keys.find { |x| x.casecmp(r).zero? }
+        return k if k
+      end
+      runs.each do |r|
+        k = keys.find { |x| x.match?(/[*?]/) && wild_match?(x, r) }
+        return k if k
+      end
+      "implicit"
     end
 
-    # [[nume, culoare|nil], ...] pentru tipul dat (cheia tipului fara majuscule).
+    def self.wild_match?(pattern, text)
+      re = Regexp.escape(pattern.to_s).gsub("\\*", ".*").gsub("\\?", ".")
+      Regexp.new("\\A#{re}\\z", Regexp::IGNORECASE).match?(text.to_s)
+    end
+
+    # [[nume, culoare|nil], ...] pentru tipul ales. FARA_STARI -> o singura
+    # imagine fara sufix ([["", nil]]); tip necunoscut -> "implicit".
     def self.states_for(type, stari = DEFAULT_CONFIG["stari"])
-      key = stari.keys.find { |k| k.to_s.upcase == type.to_s.upcase } || "implicit"
+      return [["", nil]] if type == FARA_STARI
+      key = stari.keys.find { |k| k.to_s.casecmp(type.to_s).zero? } || "implicit"
       stari[key].map { |st| [st["nume"], st["culoare"]] }
+    end
+
+    # Numele obiectului ca nume de fisier: fara diacritice; ce nu e litera,
+    # cifra, punct, _ sau - devine _. "1.1PIT01" ramane "1.1PIT01".
+    def self.file_base(name)
+      s = name.to_s.strip.unicode_normalize(:nfd).gsub(/\p{Mn}/, "")
+      s.gsub(/[^A-Za-z0-9_.\-]/, "_").gsub(/\.{2,}/, ".").sub(/\A\.+/, "").sub(/\.+\z/, "")
+    end
+
+    def self.state_file(base, state)
+      state.to_s.empty? ? "#{base}.png" : "#{base}_#{safe_file_name(state)}.png"
+    end
+
+    # Ce determina pozitiile: daca difera, exportul partial nu mai e aliniat.
+    FINGERPRINT_LABELS = { "camera" => "camera", "latime" => "latimea", "inaltime" => "inaltimea",
+                           "supersampling" => "supersampling", "stil" => "stilul" }.freeze
+
+    def self.fingerprint(cfg, cam)
+      cam_vals = [cam[:eye], cam[:target], cam[:up]].flat_map { |p| p.to_a.map { |v| v.to_f.round(3) } } +
+                 [cam[:persp] ? 1 : 0, cam[:persp] ? cam[:fov].to_f.round(3) : cam[:height].to_f.round(3)]
+      { "camera" => cam_vals, "latime" => cfg["latime"], "inaltime" => cfg["inaltime"],
+        "supersampling" => cfg["supersampling"], "stil" => cfg["stil"] }
+    end
+
+    def self.fingerprint_diff(old, new)
+      FINGERPRINT_LABELS.keys.reject { |k| old.is_a?(Hash) && old[k] == new[k] }.map { |k| FINGERPRINT_LABELS[k] }
+    end
+
+    # Ce face un export. mode: "tot" | "obiecte" | "fundal".
+    # prev = manifestul anterior (sau nil), current = {nume => tip} in ordinea
+    # listei, refa = numele alese pentru refacere.
+    # Intoarce {bg:, render: [nume], remove: [nume], notes: [text]}.
+    def self.plan(mode, prev, current, refa = [])
+      names = current.keys
+      if mode == "tot"
+        old = prev ? prev["obiecte"].keys : []
+        return { bg: true, render: names, remove: old - names, notes: [] }
+      end
+      raise "Nu exista export anterior in folder; fa intai un export complet." unless prev
+      old = prev["obiecte"]
+      added = names - old.keys
+      removed = old.keys - names
+      changed = names.select { |n| old[n] && old[n]["tip"] != current[n] }
+      notes = []
+      render = []
+      if mode == "obiecte"
+        unknown = refa - names
+        notes << "Nu sunt bifate la Export, ignorate: #{unknown.join(', ')}" unless unknown.empty?
+        render = refa & names
+      end
+      notes << "Obiecte noi in export: #{added.join(', ')}" unless added.empty?
+      notes << "Scoase din export: #{removed.join(', ')}" unless removed.empty?
+      notes << "Tip de stari schimbat: #{changed.join(', ')}" unless changed.empty?
+      notes << "Fundalul se reface, pentru ca s-a schimbat lista de obiecte." if mode == "obiecte" && !(added + removed).empty?
+      render = names & (render | added | changed)
+      bg = mode == "fundal" || !(added + removed).empty?
+      raise "Nimic de exportat: bifeaza la Refa obiectele modificate." if !bg && render.empty?
+      { bg: bg, render: render, remove: removed, notes: notes }
     end
 
     # Pentru tabelul din fereastra: stari -> randuri [{tip, nume, culoare}] si inapoi.
@@ -354,7 +439,7 @@ module SCHmiExport
 
     def self.csv_lines(rows)
       ["obiect;stare;fisier;x;y;latime;inaltime"] +
-        rows.map { |r| [r[:tag], r[:state], r[:file], r[:x], r[:y], r[:w], r[:h]].join(";") }
+        rows.map { |r| [r["obiect"].to_s.tr(";", "_"), r["stare"], r["fisier"], r["x"], r["y"], r["latime"], r["inaltime"]].join(";") }
     end
   end
 end

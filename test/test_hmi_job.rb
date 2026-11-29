@@ -31,12 +31,24 @@ module Sketchup
   end
 
   class Group < Drawingelement
-    attr_reader :name, :definition, :rect
+    attr_reader :name, :definition, :rect, :entityID
+    attr_writer :rect
+    @@next_id = 100
     def initialize(name, rect, children = [])
       @name = name
       @rect = rect # [x0, y0, x1, y1] in cadrul mic
       @definition = Definition.new(children)
       @hidden = false
+      @attrs = {}
+      @entityID = (@@next_id += 1)
+    end
+
+    def get_attribute(dict, key, default = nil)
+      (@attrs[dict] || {}).fetch(key, default)
+    end
+
+    def set_attribute(dict, key, value)
+      (@attrs[dict] ||= {})[key] = value
     end
   end
 
@@ -169,8 +181,20 @@ module Sketchup
       @undo = nil
     end
 
+    attr_reader :commits
+    attr_accessor :selection
+
+    def active_entities
+      @entities
+    end
+
     def start_operation(_name, _disable_ui)
       @undo = []
+    end
+
+    def commit_operation
+      @undo = nil
+      @commits = (@commits || 0) + 1
     end
 
     def abort_operation
@@ -217,13 +241,25 @@ end
 require_relative "../hmi_export/sc_hmi_export/main"
 
 class TestHmiJob < Minitest::Test
+  D = SCHmiExport::Logic::ATTR_DICT
+
+  def mark(g, tip)
+    g.set_attribute(D, "export", true)
+    g.set_attribute(D, "tip", tip)
+  end
+
   def setup
     @dir = Dir.mktmpdir
     floor = Sketchup::Group.new("", [0, 30, 79, 39])
-    pump = Sketchup::Group.new("HMI_P01", [10, 5, 19, 12])
-    nested = Sketchup::Group.new("HMI_LT01", [50, 2, 53, 6])
-    box = Sketchup::Group.new("cutie", nil, [nested]) # grup fara geometrie proprie, cu obiectul HMI imbricat
-    @model = Sketchup::Model.new([floor, pump, box], 80)
+    @pump = Sketchup::Group.new("1.1SPZ1", [10, 5, 19, 12])
+    @lt = Sketchup::Group.new("1LT01", [50, 2, 53, 6])
+    @valve = Sketchup::Group.new("2MV01", [30, 20, 33, 23])
+    @other = Sketchup::Group.new("cot nenumit", [60, 20, 61, 21]) # numit, dar nebifat
+    box = Sketchup::Group.new("", nil, [@lt]) # grup fara geometrie proprie, cu obiectul imbricat
+    mark(@pump, "P")
+    mark(@lt, "implicit")
+    mark(@valve, "-")
+    @model = Sketchup::Model.new([floor, @pump, box, @valve, @other], 80)
     Sketchup.model = @model
     @cfg, errors = SCHmiExport::Logic.merge_config({ "latime" => 80, "inaltime" => 64, "supersampling" => 2,
                                                      "folder" => "C:/Claude/HMI/{model}", "stil" => "HMI_export" })
@@ -234,41 +270,71 @@ class TestHmiJob < Minitest::Test
     FileUtils.rm_rf(@dir)
   end
 
-  def run_job
-    job = SCHmiExport::Job.new(@cfg)
-    job.instance_variable_set(:@out_dir, @dir)
-    labels = []
-    until job.finished?
-      labels << job.next_label
-      job.step!
+  # Folderul de iesire e redirectat temporar spre @dir (in test nu exista C:\Claude).
+  def with_out_dir
+    lsc = SCHmiExport::Logic.singleton_class
+    origDir = SCHmiExport::Logic.method(:output_dir)
+    origAllowed = SCHmiExport::Logic.method(:allowed_output?)
+    dir = @dir
+    lsc.send(:define_method, :output_dir) { |_p, _t| dir }
+    lsc.send(:define_method, :allowed_output?) { |_p, _r = nil| true }
+    yield
+  ensure
+    lsc.send(:define_method, :output_dir, origDir)
+    lsc.send(:define_method, :allowed_output?, origAllowed)
+  end
+
+  def run_job(mode = "tot", refa = [])
+    with_out_dir do
+      job = SCHmiExport::Job.new(@cfg, mode, refa)
+      labels = []
+      until job.finished?
+        labels << job.next_label
+        job.step!
+      end
+      return [job, labels]
     end
-    [job, labels]
+  end
+
+  def csv
+    File.read(File.join(@dir, "pozitii.csv")).split("\r\n")
   end
 
   def test_full_export
     job, labels = run_job
     assert_equal job.total, labels.size
     assert_equal "Fundal: randare", labels.first
-    assert_includes labels, "P01 run: randare"
+    assert_includes labels, "1.1SPZ1 run: randare"
+    assert_includes labels, "2MV01: randare"
     files = Dir.children(@dir).sort
-    assert_equal %w[BG.png LT01_alarm.png LT01_ok.png P01_fault.png P01_run.png P01_stop.png pozitii.csv], files
-    csv = File.read(File.join(@dir, "pozitii.csv")).split("\r\n")
-    p01 = csv.find { |l| l.start_with?("P01;run") }
+    assert_equal %w[1.1SPZ1_fault.png 1.1SPZ1_run.png 1.1SPZ1_stop.png 1LT01_alarm.png 1LT01_ok.png 2MV01.png BG.png export_hmi.json pozitii.csv], files
     # obiect la x 10..19, y 5..12 in cadrul mic, margine 2
-    assert_equal "P01;run;P01_run.png;8;3;14;12", p01
+    assert_equal "1.1SPZ1;run;1.1SPZ1_run.png;8;3;14;12", csv.find { |l| l.start_with?("1.1SPZ1;run") }
+    assert_equal "1LT01;ok;1LT01_ok.png;48;0;8;9", csv.find { |l| l.start_with?("1LT01;ok") }
+    assert_equal "2MV01;;2MV01.png;28;18;8;8", csv.find { |l| l.start_with?("2MV01") }
     # starea modelului e pusa la loc
     assert_equal "Lucru", @model.styles.selected_style.name
     assert_equal true, @model.rendering_options["DrawHorizon"]
     assert_equal [0x33, 0x66, 0x99], @model.rendering_options["BackgroundColor"].rgb
-    refute @model.entities[1].hidden
-    assert_nil @model.entities[1].material
+    refute @pump.hidden
+    assert_nil @pump.material
     refute Dir.exist?(File.join(@dir, "_tmp"))
-    assert_equal "LT01;ok;LT01_ok.png;48;0;8;9", csv.find { |l| l.start_with?("LT01;ok") }
+  end
+
+  def test_unmarked_named_object_stays_in_background
+    run_job
+    refute(csv.any? { |l| l.start_with?("cot") })
+    png = File.binread(File.join(@dir, "BG.png"))
+    w, = png.byteslice(16, 8).unpack("NN")
+    raw = Zlib::Inflate.inflate(png.byteslice(41, png.byteslice(33, 4).unpack1("N")))
+    px = ->(x, y) { raw.byteslice(y * (w * 4 + 1) + 1 + x * 4, 4).unpack("C4") }
+    assert_equal [100, 120, 140, 255], px.call(60, 20) # obiectul nebifat e in fundal
+    assert_equal 0, px.call(12, 8)[3] # pompa bifata lipseste din fundal
   end
 
   def test_png_is_transparent_outside_object
     run_job
-    png = File.binread(File.join(@dir, "P01_run.png"))
+    png = File.binread(File.join(@dir, "1.1SPZ1_run.png"))
     w, h = png.byteslice(16, 8).unpack("NN")
     assert_equal [14, 12], [w, h]
     raw = Zlib::Inflate.inflate(png.byteslice(41, png.byteslice(33, 4).unpack1("N")))
@@ -279,17 +345,118 @@ class TestHmiJob < Minitest::Test
     assert_equal [100, 120, 140, 255], center
   end
 
+  def test_partial_export_redoes_only_chosen_object
+    run_job
+    bg = File.binread(File.join(@dir, "BG.png"))
+    lt_before = File.binread(File.join(@dir, "1LT01_ok.png"))
+    File.binwrite(File.join(@dir, "BG.png"), "neatins")
+    @pump.rect = [12, 5, 25, 12] # pompa modificata
+    job, labels = run_job("obiecte", ["1.1SPZ1"])
+    refute_includes labels, "Fundal: randare"
+    refute(labels.any? { |l| l.start_with?("1LT01") })
+    assert_equal false, job.plan[:bg]
+    assert_equal "neatins", File.binread(File.join(@dir, "BG.png"))
+    assert_equal lt_before, File.binread(File.join(@dir, "1LT01_ok.png"))
+    assert_equal "1.1SPZ1;run;1.1SPZ1_run.png;10;3;18;12", csv.find { |l| l.start_with?("1.1SPZ1;run") }
+    assert_equal "1LT01;ok;1LT01_ok.png;48;0;8;9", csv.find { |l| l.start_with?("1LT01;ok") }
+    assert_equal 6, csv.size - 1
+    refute_nil bg
+  end
+
+  def test_partial_after_list_change_redoes_background_and_removes_files
+    run_job
+    @valve.set_attribute(D, "export", false)
+    mark(@other, "-")
+    job, labels = run_job("obiecte", [])
+    assert_equal true, job.plan[:bg]
+    assert_includes labels, "Fundal: randare"
+    assert_includes labels, "cot nenumit: randare"
+    refute File.exist?(File.join(@dir, "2MV01.png"))
+    assert File.exist?(File.join(@dir, "cot_nenumit.png"))
+    refute(csv.any? { |l| l.start_with?("2MV01") })
+    assert(csv.any? { |l| l.start_with?("cot nenumit;;cot_nenumit.png") })
+  end
+
+  def test_type_change_replaces_state_files
+    run_job
+    mark(@lt, "-")
+    run_job("obiecte", [])
+    refute File.exist?(File.join(@dir, "1LT01_ok.png"))
+    assert File.exist?(File.join(@dir, "1LT01.png"))
+  end
+
+  def test_partial_refused_when_frame_changed
+    run_job
+    @cfg = @cfg.merge("latime" => 96)
+    e = assert_raises(RuntimeError) { run_job("obiecte", ["1.1SPZ1"]) }
+    assert_includes e.message, "latimea"
+  end
+
+  def test_partial_without_previous_export
+    e = assert_raises(RuntimeError) { run_job("fundal") }
+    assert_includes e.message, "export complet"
+  end
+
+  def test_background_only
+    run_job
+    job, labels = run_job("fundal")
+    assert_equal ["Fundal: randare", "Fundal: calcul transparenta", "pozitii.csv"], labels
+    assert_equal 0, job.rendered
+    assert_equal 6, csv.size - 1
+  end
+
+  def test_duplicate_and_nested_names
+    @other.instance_variable_set(:@name, "2MV01")
+    mark(@other, "-")
+    assert_raises(RuntimeError) { run_job }
+    @other.instance_variable_set(:@name, "x")
+    inner = Sketchup::Group.new("in", [1, 1, 2, 2])
+    outer = Sketchup::Group.new("out", nil, [inner])
+    mark(inner, "-")
+    mark(outer, "-")
+    @model.entities << outer
+    e = assert_raises(RuntimeError) { run_job }
+    assert_includes e.message, "interiorul"
+  end
+
+  def test_object_rows_and_flags
+    rows = SCHmiExport.object_rows(@model, @cfg["stari"])
+    assert_equal ["1.1SPZ1", "1LT01", "2MV01", "cot nenumit"], rows.map { |r| r["nume"] }
+    lt = rows.find { |r| r["nume"] == "1LT01" }
+    assert_equal "(fara nume)", lt["cale"]
+    other = rows.find { |r| r["nume"] == "cot nenumit" }
+    assert_equal false, other["export"]
+    assert_nil other["tip"]
+    n = SCHmiExport.save_object_flags(@model, [{ "key" => other["key"], "export" => true, "tip" => "P" },
+                                               { "key" => lt["key"], "export" => true, "tip" => "implicit" }])
+    assert_equal 1, n
+    assert_equal "P", @other.get_attribute(D, "tip")
+    assert_equal 1, @model.commits
+  end
+
+  def test_selection_keys
+    box = @model.entities[2]
+    @model.selection = [box, @valve]
+    rows = SCHmiExport.object_rows(@model, @cfg["stari"])
+    key = ->(n) { rows.find { |r| r["nume"] == n }["key"] }
+    assert_equal [key.call("2MV01")], SCHmiExport.selection_keys(@model, true)
+    assert_equal [key.call("1LT01"), key.call("2MV01")], SCHmiExport.selection_keys(@model, false)
+  end
+
   def test_cancel_restores_model
-    job = SCHmiExport::Job.new(@cfg)
-    job.instance_variable_set(:@out_dir, @dir)
-    3.times { job.step! }
-    job.cancel!
+    run_job
+    with_out_dir do
+      job = SCHmiExport::Job.new(@cfg)
+      3.times { job.step! }
+      job.cancel!
+    end
     assert_equal "Lucru", @model.styles.selected_style.name
     refute Dir.exist?(File.join(@dir, "_tmp"))
   end
 
   def test_missing_style_fails_early
+    run_job
     cfg, = SCHmiExport::Logic.merge_config(@cfg.merge("stil" => "Nu exista"))
-    assert_raises(RuntimeError) { SCHmiExport::Job.new(cfg) }
+    with_out_dir { assert_raises(RuntimeError) { SCHmiExport::Job.new(cfg) } }
   end
 end

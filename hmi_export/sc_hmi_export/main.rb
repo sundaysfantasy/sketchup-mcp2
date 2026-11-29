@@ -31,19 +31,119 @@ module SCHmiExport
 
   # ---------- model ----------
 
-  # Obiectele HMI: grupuri / componente cu numele de instanta <prefix><tip><nr>,
-  # la orice adancime. path = instantele de la radacina pana la obiect inclusiv.
-  def self.find_targets(entities, path, out, prefix)
+  # Toate grupurile / componentele cu nume de instanta, la orice adancime.
+  # path = instantele de la radacina pana la obiect inclusiv.
+  def self.find_named(entities, path = [], out = [])
     entities.each do |e|
       next unless e.is_a?(Sketchup::Group) || e.is_a?(Sketchup::ComponentInstance)
-      info = Logic.parse_name(e.name, prefix)
-      if info
-        out << { inst: e, path: path + [e], tag: info[:tag], type: info[:type] }
-      else
-        find_targets(e.definition.entities, path + [e], out, prefix)
-      end
+      p2 = path + [e]
+      name = e.name.to_s.strip
+      out << { inst: e, path: p2, name: name, key: path_key(p2) } unless name.empty?
+      find_named(e.definition.entities, p2, out)
     end
     out
+  end
+
+  def self.path_key(path)
+    path.map(&:entityID).join("/")
+  end
+
+  def self.marked?(inst)
+    inst.get_attribute(Logic::ATTR_DICT, "export", false) == true
+  end
+
+  def self.stored_type(inst)
+    inst.get_attribute(Logic::ATTR_DICT, "tip", nil)
+  end
+
+  # Obiectele bifate la Export, verificate: nume unice (si ca fisier), fara
+  # obiect bifat in interiorul altui obiect bifat.
+  def self.export_targets(model)
+    list = find_named(model.entities).select { |o| marked?(o[:inst]) }
+    list.each do |o|
+      o[:tip] = stored_type(o[:inst]) || "implicit"
+      o[:base] = Logic.file_base(o[:name])
+      raise "Numele '#{o[:name]}' nu da un nume de fisier valid." if o[:base].empty?
+    end
+    seen = {}
+    list.each do |o|
+      k = o[:base].downcase
+      if seen[k]
+        same = seen[k][:inst].equal?(o[:inst])
+        raise "'#{o[:name]}' apare de doua ori: e intr-o componenta folosita de mai multe ori in model." if same
+        raise "Nume care dau acelasi fisier: '#{seen[k][:name]}' si '#{o[:name]}'. Redenumeste unul."
+      end
+      seen[k] = o
+    end
+    insts = list.map { |o| o[:inst] }
+    list.each do |o|
+      outer = o[:path][0...-1].find { |i| insts.any? { |x| x.equal?(i) } }
+      next unless outer
+      raise "'#{o[:name]}' e in interiorul lui '#{outer.name}', bifat si el la Export. Debifeaza unul dintre ele."
+    end
+    list
+  end
+
+  # Randurile pentru lista din fereastra.
+  def self.object_rows(model, stari)
+    keys = stari.keys
+    find_named(model.entities).map do |o|
+      { "key" => o[:key], "nume" => o[:name], "cale" => o[:path][0...-1].map { |i| i.name.to_s.strip.empty? ? "(fara nume)" : i.name }.join(" / "),
+        "export" => marked?(o[:inst]), "tip" => stored_type(o[:inst]), "sugestie" => Logic.suggest_type(o[:name], keys) }
+    end
+  end
+
+  # items: [{key, export, tip}]. Scrie atributele intr-un singur pas de Undo,
+  # doar unde s-a schimbat ceva.
+  def self.save_object_flags(model, items)
+    byKey = find_named(model.entities).map { |o| [o[:key], o[:inst]] }.to_h
+    changes = []
+    items.each do |it|
+      inst = byKey[it["key"]]
+      next unless inst
+      exp = it["export"] == true
+      tip = it["tip"].to_s
+      next if marked?(inst) == exp && (!exp || stored_type(inst) == tip)
+      changes << [inst, exp, tip]
+    end
+    return 0 if changes.empty?
+    model.start_operation("HMI Export: lista obiecte", true)
+    changes.each do |inst, exp, tip|
+      inst.set_attribute(Logic::ATTR_DICT, "export", exp)
+      inst.set_attribute(Logic::ATTR_DICT, "tip", tip) if exp
+    end
+    model.commit_operation
+    changes.size
+  end
+
+  # Cheile randurilor pentru selectia curenta. exact: doar obiectele selectate;
+  # altfel si obiectele numite din interiorul grupurilor selectate.
+  def self.selection_keys(model, exact)
+    sel = model.selection.to_a
+    find_named(model.entities).select do |o|
+      exact ? sel.any? { |e| e.equal?(o[:inst]) } : o[:path].any? { |i| sel.any? { |e| e.equal?(i) } }
+    end.map { |o| o[:key] }
+  end
+
+  # Selecteaza obiectul in model; daca e in alt context decat cel deschis,
+  # selecteaza grupul de pe primul nivel care il contine.
+  def self.select_key(model, key)
+    o = find_named(model.entities).find { |x| x[:key] == key }
+    return nil unless o
+    ents = model.active_entities
+    pick = o[:path].reverse.find { |i| ents.to_a.any? { |e| e.equal?(i) } } || o[:path].first
+    model.selection.clear
+    model.selection.add(pick)
+    pick.equal?(o[:inst]) ? nil : "Selectat '#{pick.name.to_s.strip.empty? ? '(fara nume)' : pick.name}', care contine '#{o[:name]}'."
+  end
+
+  def self.read_manifest(dir)
+    path = File.join(dir, Logic::MANIFEST)
+    return nil unless File.file?(path)
+    m = JSON.parse(File.read(path, encoding: "UTF-8"))
+    m.is_a?(Hash) && m["obiecte"].is_a?(Hash) ? m : nil
+  rescue JSON::ParserError
+    nil
   end
 
   def self.save_camera(view)
@@ -141,8 +241,11 @@ module SCHmiExport
 
   # ---------- export pe pasi + fereastra ----------
 
+  MODE_LABELS = { "tot" => "export complet", "obiecte" => "obiecte alese", "fundal" => "doar fundal" }.freeze
+
   def self.result_message(job)
-    msg = "Gata: #{job.rows.map { |r| r[:tag] }.uniq.size} obiecte, #{job.rows.size + 1} imagini in\n#{job.out_dir}"
+    msg = "Gata (#{MODE_LABELS[job.mode]}): #{job.plan[:bg] ? 'fundal refacut, ' : ''}#{job.rendered} obiecte refacute; " \
+          "in export sunt #{job.rows.map { |r| r['obiect'] }.uniq.size} obiecte.\n#{job.out_dir}"
     msg += "\n\n" + job.log.join("\n") unless job.log.empty?
     msg
   end
@@ -159,12 +262,12 @@ module SCHmiExport
     js("progress(#{done}, #{total}, #{JSON.generate(label)})")
   end
 
-  def self.start_export(cfg)
+  def self.start_export(cfg, mode = "tot", refa = [])
     if @job && !@job.finished?
       js_message("Un export ruleaza deja.", "err")
       return
     end
-    @job = Job.new(cfg)
+    @job = Job.new(cfg, mode, refa)
     @cancel = false
     js("running(true)")
     js_progress(0, @job.total, @job.next_label)
@@ -191,6 +294,7 @@ module SCHmiExport
       js("running(false)")
       js_progress(job.total, job.total, "Gata")
       js_message(result_message(job), "ok")
+      js_last_export(job.out_dir)
       UI.messagebox(result_message(job)) unless @dialog&.visible?
     else
       js_progress(job.done, job.total, job.next_label)
@@ -204,13 +308,51 @@ module SCHmiExport
     puts "[HMI Export] #{e.class}: #{e.message}\n#{e.backtrace.first(5).join("\n")}"
   end
 
+  def self.last_export_info(cfg)
+    dir = Logic.output_dir(cfg["folder"], Sketchup.active_model.title)
+    m = read_manifest(dir)
+    m ? { "data" => m["data"], "obiecte" => m["obiecte"].keys, "folder" => dir } : { "obiecte" => [], "folder" => dir }
+  rescue StandardError
+    { "obiecte" => [] }
+  end
+
+  def self.js_last_export(_dir)
+    js("lastExport(#{JSON.generate(last_export_info(@cfg || Logic::DEFAULT_CONFIG))})")
+  end
+
+  def self.js_objects(cfg)
+    js("loadObjects(#{JSON.generate(object_rows(Sketchup.active_model, cfg['stari']))}, #{JSON.generate(last_export_info(cfg))})")
+  end
+
   def self.dialog_data(cfg)
     model = Sketchup.active_model
     data = cfg.reject { |k, _| k == "stari" }.merge("rows" => Logic.stari_to_rows(cfg["stari"]))
     [data, model.pages.map(&:name), model.styles.map(&:name)]
   end
 
-  # export_now: porneste exportul imediat ce fereastra e gata (meniul Export).
+  def self.run_action(action, data)
+    values = data.reject { |k, _| %w[rows obiecte refa].include?(k) }.merge("stari" => Logic.rows_to_stari(data["rows"] || []))
+    cfg, errors = Logic.merge_config(values)
+    unless errors.empty?
+      js_message("Nu am salvat:\n- #{errors.join("\n- ")}", "err")
+      return
+    end
+    FileUtils.mkdir_p(File.dirname(Logic::CONFIG_PATH))
+    File.write(Logic::CONFIG_PATH, JSON.pretty_generate(cfg))
+    @cfg = cfg
+    model = Sketchup.active_model
+    save_object_flags(model, data["obiecte"] || [])
+    if MODE_LABELS.key?(action)
+      byKey = find_named(model.entities).map { |o| [o[:key], o[:name]] }.to_h
+      refa = Array(data["refa"]).map { |k| byKey[k] }.compact
+      start_export(cfg, action, refa)
+    else
+      js_message("Salvat.", "ok")
+      js_objects(cfg)
+    end
+  end
+
+  # export_now: porneste exportul complet imediat ce fereastra e gata (meniul Export).
   def self.show_settings(export_now = false)
     if @dialog&.visible?
       @dialog.bring_to_front
@@ -218,7 +360,7 @@ module SCHmiExport
       return
     end
     @dialog = UI::HtmlDialog.new(dialog_title: "HMI Export", preferences_key: "SCHmiExport.settings",
-                                 width: 620, height: 780, resizable: true, style: UI::HtmlDialog::STYLE_DIALOG)
+                                 width: 760, height: 820, resizable: true, style: UI::HtmlDialog::STYLE_DIALOG)
     @dialog.set_file(File.join(__dir__, "settings.html"))
     @dialog.add_action_callback("ready") do |_ctx|
       begin
@@ -229,8 +371,10 @@ module SCHmiExport
         cfg = Logic::DEFAULT_CONFIG
         ok = false
       end
+      @cfg = cfg
       args = dialog_data(cfg).map { |a| JSON.generate(a) }.join(", ")
       @dialog.execute_script("load(#{args})")
+      js_objects(cfg)
       if @job && !@job.finished?
         js("running(true)")
       elsif export_now && ok
@@ -244,25 +388,21 @@ module SCHmiExport
     end
     @dialog.add_action_callback("submit") do |_ctx, action, json|
       begin
-        data = JSON.parse(json)
-        values = data.reject { |k, _| k == "rows" }.merge("stari" => Logic.rows_to_stari(data["rows"] || []))
-        cfg, errors = Logic.merge_config(values)
-        if errors.empty?
-          FileUtils.mkdir_p(File.dirname(Logic::CONFIG_PATH))
-          File.write(Logic::CONFIG_PATH, JSON.pretty_generate(cfg))
-          if action == "export"
-            start_export(cfg)
-          else
-            js_message("Salvat.", "ok")
-          end
-        else
-          js_message("Nu am salvat:\n- #{errors.join("\n- ")}", "err")
-        end
+        run_action(action, JSON.parse(json))
       rescue StandardError => e
         js("running(false)")
         js_message("Eroare: #{e.message}", "err")
         puts "[HMI Export] #{e.class}: #{e.message}\n#{e.backtrace.first(5).join("\n")}"
       end
+    end
+    @dialog.add_action_callback("refresh") { |_ctx| js_objects(@cfg || Logic::DEFAULT_CONFIG) }
+    @dialog.add_action_callback("pick") do |_ctx, key|
+      note = select_key(Sketchup.active_model, key)
+      js_message(note || "", "")
+    end
+    @dialog.add_action_callback("selkeys") do |_ctx, which|
+      keys = selection_keys(Sketchup.active_model, which == "export")
+      js("applySelection(#{JSON.generate(which)}, #{JSON.generate(keys)})")
     end
     @dialog.add_action_callback("cancel") { |_ctx| @cancel = true }
     @dialog.add_action_callback("close") { |_ctx| @dialog.close }
@@ -271,8 +411,8 @@ module SCHmiExport
 
   unless file_loaded?(__FILE__)
     menu = UI.menu("Plugins").add_submenu("HMI Export")
-    menu.add_item("Export") { show_settings(true) }
-    menu.add_item("Setari...") { show_settings }
+    menu.add_item("Export complet") { show_settings(true) }
+    menu.add_item("Obiecte si setari...") { show_settings }
     file_loaded(__FILE__)
   end
 end
