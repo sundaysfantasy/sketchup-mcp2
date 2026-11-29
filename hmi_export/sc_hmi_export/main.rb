@@ -174,48 +174,67 @@ module SCHmiExport
         log << "Scena '#{cfg['scena']}' nu exista; am folosit camera curenta."
       end
 
+      # Randarile se fac la (latime x inaltime) x ss si se micsoreaza la final:
+      # liniile ies proportional mai subtiri si marginile mai fine.
+      ss = cfg["supersampling"]
+      bigW = width * ss
+      bigH = height * ss
+      black = [0, 0, 0]
+      white = [255, 255, 255]
+
       # Fundal: obiectele HMI ascunse, cadru intreg.
       hideTargets = -> { targets.each { |t| t[:inst].hidden = true } }
       bgFile = File.join(outDir, "BG.png")
+      full = [0, 0, width - 1, height - 1]
       if cfg["fundal_transparent"]
-        pair = render_cutout(model, view, ro, savedRo, File.join(tmp, "BG"), width, height, "HMI fundal") { hideTargets.call }
-        full = [0, 0, width - 1, height - 1]
-        File.binwrite(bgFile, Logic.encode_png(width, height, Logic.compose_rgba(pair[:black], pair[:white], full)))
+        pair = render_cutout(model, view, ro, savedRo, File.join(tmp, "BG"), bigW, bigH, "HMI fundal") { hideTargets.call }
+        rb = Logic.downsample(pair[:black], [0, 0, bigW - 1, bigH - 1], ss, black)
+        rw = Logic.downsample(pair[:white], [0, 0, bigW - 1, bigH - 1], ss, white)
+        File.binwrite(bgFile, Logic.encode_png(width, height, Logic.compose_rgba(rb, rw, full)))
       else
+        bigFile = File.join(tmp, "BG_big.bmp")
         model.start_operation("HMI fundal", true)
         begin
           hideTargets.call
-          write(view, bgFile, width, height)
+          write(view, bigFile, bigW, bigH)
         ensure
           model.abort_operation
         end
+        r = Logic.downsample(Logic.read_bmp(bigFile), [0, 0, bigW - 1, bigH - 1], ss, black)
+        rgba = Logic.compose_rgba(r, r, full)
+        File.binwrite(bgFile, Logic.encode_png(width, height, rgba))
       end
 
       targets.each do |t|
         renders = {}
         box = nil
+        padBig = cfg["margine_px"] * ss
         Logic.states_for(t[:type], cfg["stari"]).each do |state, color|
           base = File.join(tmp, Logic.safe_file_name("#{t[:tag]}_#{state}"))
-          pair = render_cutout(model, view, ro, savedRo, base, width, height, "HMI #{t[:tag]} #{state}") do
+          pair = render_cutout(model, view, ro, savedRo, base, bigW, bigH, "HMI #{t[:tag]} #{state}") do
             hide_others(model, t[:path])
             paint(model, t[:inst], color) if color
           end
-          renders[state] = pair
-          box = Logic.union_box(box, Logic.object_bbox(pair[:black], pair[:white]))
+          hi = Logic.object_bbox(pair[:black], pair[:white])
+          next unless hi
+          hi = Logic.align_box(Logic.pad_box(hi, padBig, bigW, bigH), ss, bigW, bigH)
+          rb = Logic.downsample(pair[:black], hi, ss, black)
+          rw = Logic.downsample(pair[:white], hi, ss, white)
+          renders[state] = [rb, rw]
+          box = Logic.union_box(box, [rb.ox, rb.oy, rb.ox + rb.width - 1, rb.oy + rb.height - 1])
         end
         if box.nil?
           log << "#{t[:tag]}: nu se vede in cadru, sarit."
           next
         end
-        if box == [0, 0, width - 1, height - 1]
+        if box == full
           log << "#{t[:tag]}: obiectul ocupa tot cadrul; probabil fundalul nu s-a putut elimina."
         end
-        box = Logic.pad_box(box, cfg["margine_px"], width, height)
         w = box[2] - box[0] + 1
         h = box[3] - box[1] + 1
-        renders.each do |state, pr|
+        renders.each do |state, (rb, rw)|
           name = "#{Logic.safe_file_name("#{t[:tag]}_#{state}")}.png"
-          File.binwrite(File.join(outDir, name), Logic.encode_png(w, h, Logic.compose_rgba(pr[:black], pr[:white], box)))
+          File.binwrite(File.join(outDir, name), Logic.encode_png(w, h, Logic.compose_rgba(rb, rw, box)))
           rows << { tag: t[:tag], state: state, file: name, x: box[0], y: box[1], w: w, h: h }
         end
       end

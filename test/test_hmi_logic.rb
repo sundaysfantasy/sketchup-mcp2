@@ -32,6 +32,9 @@ class TestHmiLogic < Minitest::Test
     assert_equal 1200, cfg["latime"]
     assert_equal 864, cfg["inaltime"]
     assert_equal true, cfg["fundal_transparent"]
+    assert_equal 2, cfg["supersampling"]
+    _, errors = L.merge_config({ "supersampling" => 4, "latime" => 4000 })
+    assert_equal 1, errors.size
   end
 
   def test_config_errors
@@ -114,6 +117,56 @@ class TestHmiLogic < Minitest::Test
     pw = Array.new(2) { Array.new(3) { [255, 255, 255] } }
     pw[1][2] = [0, 0, 0] # obiect negru opac
     assert_equal [2, 1, 2, 1], L.object_bbox(bmp(px), bmp(pw))
+  end
+
+  def test_align_box
+    assert_equal [2, 0, 5, 3], L.align_box([3, 1, 4, 2], 2, 8, 8)
+    assert_equal [0, 0, 7, 7], L.align_box([1, 1, 7, 7], 2, 8, 8)
+  end
+
+  def test_downsample
+    # 4x2 pe negru: blocul stang 2x2 are un pixel alb si trei negri
+    px = [[[255, 255, 255], [0, 0, 0], [10, 20, 30], [10, 20, 30]],
+          [[0, 0, 0], [0, 0, 0], [10, 20, 30], [10, 20, 30]]]
+    r = L.downsample(bmp(px), [0, 0, 3, 1], 2, [0, 0, 0])
+    assert_equal [2, 1], [r.width, r.height]
+    assert_equal [64, 64, 64], r.pixel(0, 0)
+    assert_equal [30, 20, 10], r.pixel(1, 0) # BGR
+    assert_equal [0, 0, 0], r.pixel(5, 5)    # in afara -> fundal
+  end
+
+  def test_supersampled_object_matches_alpha
+    # obiect gri opac 2x2 la (2,2) intr-un cadru 6x6, randat la 2x -> 1 pixel la (1,1)
+    mk = lambda do |bg|
+      Array.new(6) { |y| Array.new(6) { |x| (2..3).cover?(x) && (2..3).cover?(y) ? [100, 100, 100] : [bg, bg, bg] } }
+    end
+    black = bmp(mk.call(0))
+    white = bmp(mk.call(255))
+    hi = L.align_box(L.object_bbox(black, white), 2, 6, 6)
+    assert_equal [2, 2, 3, 3], hi
+    rb = L.downsample(black, hi, 2, [0, 0, 0])
+    rw = L.downsample(white, hi, 2, [255, 255, 255])
+    rgba = L.compose_rgba(rb, rw, [1, 1, 1, 1])
+    assert_equal [100, 100, 100, 255], rgba.unpack("C4")
+    # in afara rasterului -> transparent
+    assert_equal [0, 0, 0, 0], L.compose_rgba(rb, rw, [0, 0, 0, 0]).unpack("C4")
+  end
+
+  def test_bbox_speed_full_frame
+    w = 3072
+    h = 1728
+    black = bmp_raw(w, h, 0)
+    white = bmp_raw(w, h, 255)
+    t = Time.now
+    assert_nil L.object_bbox(black, white)
+    assert_operator Time.now - t, :<, 2.0
+  end
+
+  def bmp_raw(w, h, v)
+    data = (v.chr * (w * 3 * h)).b
+    header = "BM".b + [54 + data.bytesize, 0, 54].pack("VVV") +
+             [40, w, h, 1, 24, 0, data.bytesize, 0, 0, 0, 0].pack("Vl<l<vvVVl<l<VV")
+    L::Bmp.new(header + data)
   end
 
   def test_png_roundtrip

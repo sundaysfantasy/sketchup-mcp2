@@ -28,6 +28,7 @@ Modelul nu se modifica: ascunderea si recolorarea se fac in operatii anulate ime
 | `prefix` | `HMI_` | prefixul numelui de instanta |
 | `fundal_transparent` | `true` | cer si culoarea de fundal eliminate din `BG.png` |
 | `margine_px` | 2 | margine in jurul fiecarui obiect decupat |
+| `supersampling` | 2 | randare la 1-4 ori rezolutia si micsorare: linii mai subtiri, margini mai fine, export mai lent |
 | `stari` | vezi mai jos | stari pe tip; `culoare: null` = culorile din model |
 
 ```json
@@ -42,4 +43,4 @@ Tipurile fara intrare proprie folosesc `implicit`.
 
 ## Cum se obtine transparenta
 
-Fiecare imagine se randeaza de doua ori, pe fundal negru si pe fundal alb (BMP). Din diferenta rezulta opacitatea si culoarea reala a fiecarui pixel, inclusiv pe marginile netezite; PNG-ul RGBA se scrie direct. Metoda nu depinde de exportul transparent al SketchUp, care pe 2021 nu da canal alfa utilizabil.
+Fiecare imagine se randeaza de doua ori, pe fundal negru si pe fundal alb (BMP). Din diferenta rezulta opacitatea si culoarea reala a fiecarui pixel, inclusiv pe marginile netezite; PNG-ul RGBA se scrie direct. Cu `supersampling` > 1 randarile se fac la rezolutie mai mare si se micsoreaza prin medie pe blocuri inainte de calcul. Metoda nu depinde de exportul transparent al SketchUp, care pe 2021 nu da canal alfa utilizabil.

@@ -17,6 +17,7 @@ module SCHmiExport
       "prefix" => "HMI_",
       "fundal_transparent" => true,
       "margine_px" => 2,
+      "supersampling" => 2,
       "stari" => {
         "P" => [
           { "nume" => "stop", "culoare" => nil },
@@ -41,6 +42,11 @@ module SCHmiExport
         errors << "#{k} trebuie sa fie intreg intre 64 si 8192" unless cfg[k].is_a?(Integer) && cfg[k].between?(64, 8192)
       end
       errors << "margine_px trebuie sa fie intreg intre 0 si 50" unless cfg["margine_px"].is_a?(Integer) && cfg["margine_px"].between?(0, 50)
+      errors << "supersampling trebuie sa fie 1, 2, 3 sau 4" unless [1, 2, 3, 4].include?(cfg["supersampling"])
+      if cfg["latime"].is_a?(Integer) && cfg["inaltime"].is_a?(Integer) && cfg["supersampling"].is_a?(Integer) &&
+         [cfg["latime"], cfg["inaltime"]].max * cfg["supersampling"] > 8192
+        errors << "latime/inaltime x supersampling depaseste 8192 px"
+      end
       errors << "prefix trebuie sa fie text nevid, doar litere, cifre si _" unless cfg["prefix"].is_a?(String) && cfg["prefix"].match?(/\A[A-Za-z0-9_]+\z/)
       errors << "fundal_transparent trebuie sa fie true sau false" unless [true, false].include?(cfg["fundal_transparent"])
       errors << "scena trebuie sa fie text" unless cfg["scena"].is_a?(String)
@@ -138,6 +144,70 @@ module SCHmiExport
       def row_bytes(y)
         @data.byteslice(row_offset(y), @width * @bpp)
       end
+
+      # Octetii pixelilor x0..x1 (inclusiv) de pe randul y.
+      def row_slice(y, x0, x1)
+        @data.byteslice(row_offset(y) + x0 * @bpp, (x1 - x0 + 1) * @bpp)
+      end
+    end
+
+    # Imagine BGR in memorie, de sus in jos, asezata la (ox, oy) intr-un cadru mai
+    # mare; in afara ei pixel() intoarce culoarea de fundal data.
+    class Raster
+      attr_reader :ox, :oy, :width, :height
+
+      def initialize(ox, oy, width, height, data, outside)
+        @ox = ox
+        @oy = oy
+        @width = width
+        @height = height
+        @data = data
+        @outside = outside
+      end
+
+      def pixel(x, y)
+        lx = x - @ox
+        ly = y - @oy
+        return @outside if lx < 0 || ly < 0 || lx >= @width || ly >= @height
+        o = (ly * @width + lx) * 3
+        [@data.getbyte(o), @data.getbyte(o + 1), @data.getbyte(o + 2)]
+      end
+    end
+
+    # Media pe blocuri s x s din bmp, pentru dreptunghiul box (coordonate mari,
+    # aliniat la s). Rezultatul e la rezolutia mica, asezat la box / s.
+    def self.downsample(bmp, box, s, outside)
+      x0, y0, x1, y1 = box
+      bpp = bmp.bpp
+      lw = (x1 - x0 + 1) / s
+      lh = (y1 - y0 + 1) / s
+      n = s * s
+      half = n / 2
+      out = String.new(capacity: lw * lh * 3, encoding: Encoding::BINARY)
+      lh.times do |ly|
+        sums = Array.new(lw * 3, 0)
+        s.times do |dy|
+          vals = bmp.row_slice(y0 + ly * s + dy, x0, x1).unpack("C*")
+          lw.times do |lx|
+            base = lx * s * bpp
+            j = lx * 3
+            s.times do |dx|
+              o = base + dx * bpp
+              sums[j] += vals[o]
+              sums[j + 1] += vals[o + 1]
+              sums[j + 2] += vals[o + 2]
+            end
+          end
+        end
+        out << sums.map { |v| (v + half) / n }.pack("C*")
+      end
+      Raster.new(x0 / s, y0 / s, lw, lh, out, outside)
+    end
+
+    # Extinde box la multipli de s, in limitele cadrului mare (latime/inaltime multipli de s).
+    def self.align_box(box, s, width, height)
+      [(box[0] / s) * s, (box[1] / s) * s,
+       [((box[2] / s) + 1) * s - 1, width - 1].min, [((box[3] / s) + 1) * s - 1, height - 1].min]
     end
 
     def self.read_bmp(path)
@@ -151,27 +221,58 @@ module SCHmiExport
 
     # Cel mai mic dreptunghi [x0, y0, x1, y1] (inclusiv, y = 0 sus) cu pixeli
     # care nu sunt fundal, sau nil.
+    # Primul pixel (de la stanga) unde randul nu e fundal; nil daca tot randul e fundal.
+    # Cautare binara pe prefixe: comparatia de siruri e facuta in C, deci rapida.
+    def self.first_object_px(rb, rw, zeroRow, ffRow, bpp, w)
+      return nil if rb == zeroRow && rw == ffRow
+      lo = 0
+      hi = w - 1
+      while lo < hi
+        mid = (lo + hi) / 2
+        n = (mid + 1) * bpp
+        if rb.byteslice(0, n) == zeroRow.byteslice(0, n) && rw.byteslice(0, n) == ffRow.byteslice(0, n)
+          lo = mid + 1
+        else
+          hi = mid
+        end
+      end
+      lo
+    end
+
+    def self.last_object_px(rb, rw, zeroRow, ffRow, bpp, w)
+      lo = 0
+      hi = w - 1
+      while lo < hi
+        mid = (lo + hi + 1) / 2
+        o = mid * bpp
+        n = (w - mid) * bpp
+        if rb.byteslice(o, n) == zeroRow.byteslice(o, n) && rw.byteslice(o, n) == ffRow.byteslice(o, n)
+          hi = mid - 1
+        else
+          lo = mid
+        end
+      end
+      lo
+    end
+
+    # Cel mai mic dreptunghi [x0, y0, x1, y1] (inclusiv, y = 0 sus) cu pixeli
+    # care nu sunt fundal (negru pe randarea neagra si alb pe cea alba), sau nil.
     def self.object_bbox(black, white)
       raise "Randari de marimi diferite" unless black.width == white.width && black.height == white.height
+      raise "Randarile trebuie sa fie BMP 24 biti" unless black.bpp == 3 && white.bpp == 3
       w = black.width
-      zeroRow = ("\x00" * (w * black.bpp)).b
+      zeroRow = ("\x00" * (w * 3)).b
+      ffRow = ("\xFF" * (w * 3)).b
       x0 = w
       x1 = -1
       y0 = nil
       y1 = nil
       black.height.times do |y|
-        # Rand complet negru pe fundal negru: verificam si albul pixel cu pixel
-        # doar unde e nevoie (randul negru poate fi negru si din obiect).
-        blackEmpty = black.bpp == 3 && black.row_bytes(y) == zeroRow
-        first = nil
-        last = nil
-        w.times do |x|
-          next if blackEmpty && white.pixel(x, y) == [255, 255, 255]
-          next if !blackEmpty && background?(black, white, x, y)
-          first ||= x
-          last = x
-        end
+        rb = black.row_bytes(y)
+        rw = white.row_bytes(y)
+        first = first_object_px(rb, rw, zeroRow, ffRow, 3, w)
         next unless first
+        last = last_object_px(rb, rw, zeroRow, ffRow, 3, w)
         y0 ||= y
         y1 = y
         x0 = first if first < x0
