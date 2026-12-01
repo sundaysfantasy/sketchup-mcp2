@@ -31,7 +31,7 @@ Reguli: numele obiectelor bifate trebuie sa fie unice si sa dea nume de fisier d
 
 - `BG.png`: cadrul intreg, fara obiectele bifate (transparent daca `fundal_transparent` e true).
 - `<nume>_<stare>.png` (sau `<nume>.png` fara stari): decupate, toate starile unui obiect au aceeasi pozitie si marime. In numele de fisier diacriticele se elimina, iar caracterele care nu sunt litera, cifra, `.`, `_` sau `-` devin `_`.
-- `pozitii.csv`: `obiect;stare;fisier;x;y;latime;inaltime`, x/y fata de coltul stanga-sus al fundalului; `obiect` = numele din model.
+- `pozitii.csv`: `obiect;stare;fisier;x;y;latime;inaltime;ordine`, x/y fata de coltul stanga-sus al fundalului; `obiect` = numele din model; `ordine` = ordinea de asezare in EasyBuilder (1 = cel mai departe de camera, se pune primul, dedesubt).
 - `export_hmi.json`: starea ultimului export (amprenta cadrului, obiecte, fisiere), folosita la exportul partial.
 
 ## Configurare
@@ -45,6 +45,7 @@ Setarile se editeaza in tab-ul Setari si se salveaza in `C:\Claude\HMI\hmi_expor
 | `folder` | `C:/Claude/HMI/{model}` | folderul de iesire; `{model}` = numele fisierului .skp; trebuie sa fie sub `C:\Claude` |
 | `fundal_transparent` | `true` | cer si culoarea de fundal eliminate din `BG.png` |
 | `margine_px` | 2 | margine in jurul fiecarui obiect decupat |
+| `taie_acoperite` | `true` | partile obiectului acoperite in model de geometrie statica devin transparente (vezi mai jos) |
 | `colorare_stari` | `suprafete` | cum se arata starile: `suprafete` = recolorarea materialelor obiectului; `linii` = culoarea starii pe muchii si contur (pentru stiluri line-art, vezi mai jos) |
 | `stil` | gol | stil SketchUp folosit doar la export (gol = stilul curent); stilul initial se pune la loc dupa export |
 | `supersampling` | 2 | randare la 1-4 ori rezolutia si micsorare: linii mai subtiri, margini mai fine, export mai lent |
@@ -59,6 +60,22 @@ Setarile se editeaza in tab-ul Setari si se salveaza in `C:\Claude\HMI\hmi_expor
 ```
 
 Tipul poate contine `*` si `?` (wildcard, doar pentru propunerea automata). Obiectele cu un tip care nu exista in tabel folosesc `implicit`.
+
+## Obiecte in spatele geometriei statice
+
+Fiecare stare se randeaza cu obiectul izolat, deci imaginea il arata intreg. Pus peste `BG.png`, ar iesi in fata unei tevi sau a unui perete care il acopera in model. Cu `taie_acoperite` = true (implicit), extensia calculeaza o masca de acoperire pentru fiecare obiect:
+
+1. o randare cu toate obiectele bifate ascunse (o data pe export);
+2. pentru fiecare obiect, o randare cu obiectul vopsit magenta, celelalte obiecte bifate ascunse si geometria statica vizibila.
+
+Ambele se fac in modul umbrit simplu (`RenderMode` 2, fara culoare pe tag, fara umbre), indiferent de stil. Unde cele doua randari difera, obiectul se vede; unde sunt identice, e acoperit. Masca se calculeaza la rezolutia mare si se micsoreaza, deci taietura are margini fine. Alfa fiecarei stari se inmulteste cu masca: partea acoperita devine transparenta, iar in HMI se vede geometria din fundal. Masca e una pe obiect, comuna tuturor starilor (starile doar recoloreaza).
+
+- Doua obiecte bifate care se suprapun nu se taie intre ele: le asezi in EasyBuilder dupa coloana `ordine` (distanta pe directia de privire pana la centrul obiectului).
+- Geometria statica transparenta (sticla) e tratata ca opaca.
+- Un obiect acoperit complet primeste imagini transparente si un mesaj la final.
+- Costul: o randare in plus pe obiect si una pe export.
+- Optiunile schimbate pentru masca (`RenderMode`, `DisplayColorByLayer`, umbrele) se pun la loc dupa fiecare randare si la final, eroare sau oprire.
+- Setarea intra in amprenta exportului: dupa schimbarea ei, exportul partial e refuzat pana la un export complet (la fel dupa upgrade de la 0.7.0).
 
 ## Colorare stari pe linii (stiluri line-art)
 

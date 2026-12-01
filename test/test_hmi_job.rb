@@ -6,6 +6,28 @@ require "tmpdir"
 require "fileutils"
 require "zlib"
 
+module Geom
+  class Transformation
+    def *(_other)
+      self
+    end
+  end
+
+  class Point3d
+    def initialize(a)
+      @a = a
+    end
+
+    def transform(_tr)
+      self
+    end
+
+    def to_a
+      @a
+    end
+  end
+end
+
 module Sketchup
   class Drawingelement
     attr_reader :hidden, :material
@@ -25,19 +47,26 @@ module Sketchup
 
   class Definition
     attr_reader :entities
-    def initialize(entities = [])
+    def initialize(entities = [], owner = nil)
       @entities = entities
+      @owner = owner
+    end
+
+    # Centrul: x = adancimea fata de camera (camera priveste de la origine pe +X).
+    def bounds
+      Struct.new(:center).new(Geom::Point3d.new([@owner.depth, 0, 0]))
     end
   end
 
   class Group < Drawingelement
-    attr_reader :name, :definition, :rect, :entityID
+    attr_reader :name, :definition, :rect, :entityID, :depth
     attr_writer :rect
     @@next_id = 100
-    def initialize(name, rect, children = [])
+    def initialize(name, rect, children = [], depth: 0)
       @name = name
       @rect = rect # [x0, y0, x1, y1] in cadrul mic
-      @definition = Definition.new(children)
+      @depth = depth
+      @definition = Definition.new(children, self)
       @hidden = false
       @attrs = {}
       @entityID = (@@next_id += 1)
@@ -49,6 +78,10 @@ module Sketchup
 
     def set_attribute(dict, key, value)
       (@attrs[dict] ||= {})[key] = value
+    end
+
+    def transformation
+      Geom::Transformation.new
     end
   end
 
@@ -131,20 +164,27 @@ module Sketchup
 
   class View
     attr_accessor :camera, :fail_on_write
-    attr_reader :writes, :edge_log
+    attr_reader :writes, :edge_log, :mask_log
     def initialize(model)
       @model = model
       @camera = Camera.new
       @writes = 0
     end
 
-    # Cadrul mare = cadrul mic x factor; dreptunghiurile se scaleaza.
+    # Cadrul mare = cadrul mic x factor; dreptunghiurile se scaleaza; ordinea din
+    # lista = ordinea de desenare (ultimul e deasupra, adica in fata).
+    # RenderMode 2 (masca): materialele, fara culoarea liniilor.
     # Obiectele: culoarea liniilor cand EdgeColorMode = 1 (simplificat: tot
     # obiectul), altfel materialul, altfel gri-albastru.
     def write_image(opts)
       @writes += 1
       ro = @model.rendering_options
-      (@edge_log ||= []) << [ro["EdgeColorMode"], ro["ForegroundColor"].rgb]
+      mask = ro["RenderMode"] == 2
+      if mask
+        (@mask_log ||= []) << [ro["DisplayColorByLayer"], @model.shadow_info["DisplayShadows"]]
+      else
+        (@edge_log ||= []) << [ro["EdgeColorMode"], ro["ForegroundColor"].rgb]
+      end
       raise "randare esuata" if @fail_on_write == @writes
       w = opts[:width]
       h = opts[:height]
@@ -156,7 +196,7 @@ module Sketchup
           next if e.hidden
           if e.rect
             x0, y0, x1, y1 = e.rect
-            col = if ro["EdgeColorMode"] == 1 then ro["ForegroundColor"].rgb
+            col = if !mask && ro["EdgeColorMode"] == 1 then ro["ForegroundColor"].rgb
                   elsif e.material then e.material.color.rgb
                   else [100, 120, 140]
                   end
@@ -176,7 +216,7 @@ module Sketchup
   end
 
   class Model
-    attr_reader :entities, :pages, :styles, :rendering_options, :materials, :active_view, :title, :small_w
+    attr_reader :entities, :pages, :styles, :rendering_options, :materials, :active_view, :title, :small_w, :shadow_info
 
     def initialize(entities, small_w)
       @entities = entities
@@ -184,7 +224,9 @@ module Sketchup
       @pages = Pages.new
       @styles = Styles.new(["Lucru", "HMI_export"])
       @rendering_options = { "BackgroundColor" => Color.new("#336699"), "DrawHorizon" => true,
-                             "EdgeColorMode" => 0, "ForegroundColor" => Color.new("#00c8e6") }
+                             "EdgeColorMode" => 0, "ForegroundColor" => Color.new("#00c8e6"),
+                             "RenderMode" => 5, "DisplayColorByLayer" => false }
+      @shadow_info = { "DisplayShadows" => true }
       @materials = Materials.new
       @active_view = View.new(self)
       @title = "test"
@@ -261,15 +303,17 @@ class TestHmiJob < Minitest::Test
   def setup
     @dir = Dir.mktmpdir
     floor = Sketchup::Group.new("", [0, 30, 79, 39])
-    @pump = Sketchup::Group.new("1.1SPZ1", [10, 5, 19, 12])
-    @lt = Sketchup::Group.new("1LT01", [50, 2, 53, 6])
-    @valve = Sketchup::Group.new("2MV01", [30, 20, 33, 23])
+    @pump = Sketchup::Group.new("1.1SPZ1", [10, 5, 19, 12], depth: 50)
+    @lt = Sketchup::Group.new("1LT01", [50, 2, 53, 6], depth: 10)
+    @valve = Sketchup::Group.new("2MV01", [30, 20, 33, 23], depth: 30)
     @other = Sketchup::Group.new("cot nenumit", [60, 20, 61, 21]) # numit, dar nebifat
     box = Sketchup::Group.new("", nil, [@lt]) # grup fara geometrie proprie, cu obiectul imbricat
     mark(@pump, "P")
     mark(@lt, "implicit")
     mark(@valve, "-")
-    @model = Sketchup::Model.new([floor, @pump, box, @valve, @other], 80)
+    # teava statica in fata pompei: acopera coloanele 16..19 ale pompei
+    @pipe = Sketchup::Group.new("", [16, 4, 22, 13])
+    @model = Sketchup::Model.new([floor, @pump, box, @valve, @other, @pipe], 80)
     Sketchup.model = @model
     @cfg, errors = SCHmiExport::Logic.merge_config({ "latime" => 80, "inaltime" => 64, "supersampling" => 2,
                                                      "folder" => "C:/Claude/HMI/{model}", "stil" => "HMI_export" })
@@ -319,9 +363,9 @@ class TestHmiJob < Minitest::Test
     files = Dir.children(@dir).sort
     assert_equal %w[1.1SPZ1_fault.png 1.1SPZ1_run.png 1.1SPZ1_stop.png 1LT01_alarm.png 1LT01_ok.png 2MV01.png BG.png export_hmi.json pozitii.csv], files
     # obiect la x 10..19, y 5..12 in cadrul mic, margine 2
-    assert_equal "1.1SPZ1;run;1.1SPZ1_run.png;8;3;14;12", csv.find { |l| l.start_with?("1.1SPZ1;run") }
-    assert_equal "1LT01;ok;1LT01_ok.png;48;0;8;9", csv.find { |l| l.start_with?("1LT01;ok") }
-    assert_equal "2MV01;;2MV01.png;28;18;8;8", csv.find { |l| l.start_with?("2MV01") }
+    assert_equal "1.1SPZ1;run;1.1SPZ1_run.png;8;3;14;12;1", csv.find { |l| l.start_with?("1.1SPZ1;run") }
+    assert_equal "1LT01;ok;1LT01_ok.png;48;0;8;9;3", csv.find { |l| l.start_with?("1LT01;ok") }
+    assert_equal "2MV01;;2MV01.png;28;18;8;8;2", csv.find { |l| l.start_with?("2MV01") }
     # starea modelului e pusa la loc
     assert_equal "Lucru", @model.styles.selected_style.name
     assert_equal true, @model.rendering_options["DrawHorizon"]
@@ -370,7 +414,8 @@ class TestHmiJob < Minitest::Test
     assert_equal [0x2e, 0xcc, 0x40, 255], center_px("1.1SPZ1_run.png")
     assert_equal [0xff, 0x41, 0x36, 255], center_px("1.1SPZ1_fault.png")
     assert_equal [100, 120, 140, 255], center_px("1.1SPZ1_stop.png") # null: liniile din stil, neatinse
-    assert_nil @model.materials[SCHmiExport::TMP_MATERIAL]           # niciun material creat
+    mat = @model.materials[SCHmiExport::TMP_MATERIAL]                 # doar masca vopseste (magenta)
+    assert(mat.nil? || mat.color.rgb == [255, 0, 255])
     assert_nil @pump.material
     log = @model.active_view.edge_log
     # ordinea randarilor (cate doua: negru, alb): BG, pompa stop/run/fault, 1LT01 ok/alarm, 2MV01
@@ -410,6 +455,75 @@ class TestHmiJob < Minitest::Test
     assert_equal CYAN, ro["ForegroundColor"].rgb
   end
 
+  def png_px(file, x, y)
+    png = File.binread(File.join(@dir, file))
+    w, = png.byteslice(16, 8).unpack("NN")
+    raw = Zlib::Inflate.inflate(png.byteslice(41, png.byteslice(33, 4).unpack1("N")))
+    raw.byteslice(y * (w * 4 + 1) + 1 + x * 4, 4).unpack("C4")
+  end
+
+  # Pompa: x 10..19, imaginea incepe la x 8 (margine 2); teava acopera x >= 16.
+  def test_occluded_part_is_transparent
+    job, labels = run_job
+    assert_includes labels, "Masca: randare fara obiecte"
+    assert_includes labels, "1.1SPZ1: masca acoperire, randare"
+    %w[stop run fault].each do |st|
+      assert_equal 255, png_px("1.1SPZ1_#{st}.png", 14 - 8, 6)[3], st   # parte vizibila
+      assert_equal [0, 0, 0, 0], png_px("1.1SPZ1_#{st}.png", 17 - 8, 6), st # in spatele tevii
+    end
+    assert_equal [0x2e, 0xcc, 0x40, 255], png_px("1.1SPZ1_run.png", 15 - 8, 6)
+    assert_equal [100, 120, 140, 255], center_px("1LT01_ok.png") # neacoperit
+    # randarile de masca: culoare pe tag oprita, umbre oprite; apoi totul pus la loc
+    log = @model.active_view.mask_log
+    assert_equal 4, log.size # baza + 3 obiecte
+    assert(log.all? { |m| m == [false, false] })
+    assert_equal true, @model.shadow_info["DisplayShadows"]
+    assert_equal 5, @model.rendering_options["RenderMode"]
+    assert_nil @pump.material
+    refute @pipe.hidden
+    refute(job.log.any? { |l| l.include?("acoperit") })
+  end
+
+  def test_occlusion_cut_can_be_turned_off
+    @cfg = @cfg.merge("taie_acoperite" => false)
+    _, labels = run_job
+    refute(labels.any? { |l| l.include?("masca") })
+    assert_equal [0x2e, 0xcc, 0x40, 255], png_px("1.1SPZ1_run.png", 17 - 8, 6)
+    assert_nil @model.active_view.mask_log
+  end
+
+  def test_fully_hidden_object_is_reported
+    @pipe.rect = [0, 0, 79, 29] # acopera tot, mai putin podeaua
+    job, = run_job
+    assert(job.log.any? { |l| l.include?("1.1SPZ1") && l.include?("acoperit complet") })
+    assert_equal 0, center_px("1.1SPZ1_run.png")[3]
+  end
+
+  def test_mask_restores_options_on_error
+    # scrieri: BG 2, masca baza 1, pompa 3 stari x 2, apoi masca pompei = a 10-a
+    @model.active_view.fail_on_write = 10
+    assert_raises(RuntimeError) { run_job }
+    assert_equal 5, @model.rendering_options["RenderMode"]
+    assert_equal true, @model.shadow_info["DisplayShadows"]
+    assert_equal [0x33, 0x66, 0x99], @model.rendering_options["BackgroundColor"].rgb
+    assert_nil @pump.material
+    refute @lt.hidden
+  end
+
+  def test_layer_order_column
+    run_job
+    assert_equal "obiect;stare;fisier;x;y;latime;inaltime;ordine", csv.first
+    order = csv.drop(1).map { |l| l.split(";").values_at(0, 7) }.uniq.to_h
+    assert_equal({ "1.1SPZ1" => "1", "2MV01" => "2", "1LT01" => "3" }, order)
+  end
+
+  def test_partial_refused_when_occlusion_setting_changed
+    run_job
+    @cfg = @cfg.merge("taie_acoperite" => false)
+    e = assert_raises(RuntimeError) { run_job("obiecte", ["1.1SPZ1"]) }
+    assert_includes e.message, "taierea partilor acoperite"
+  end
+
   def test_partial_refused_when_coloring_mode_changed
     run_job
     @cfg = @cfg.merge("colorare_stari" => "linii")
@@ -429,8 +543,8 @@ class TestHmiJob < Minitest::Test
     assert_equal false, job.plan[:bg]
     assert_equal "neatins", File.binread(File.join(@dir, "BG.png"))
     assert_equal lt_before, File.binread(File.join(@dir, "1LT01_ok.png"))
-    assert_equal "1.1SPZ1;run;1.1SPZ1_run.png;10;3;18;12", csv.find { |l| l.start_with?("1.1SPZ1;run") }
-    assert_equal "1LT01;ok;1LT01_ok.png;48;0;8;9", csv.find { |l| l.start_with?("1LT01;ok") }
+    assert_equal "1.1SPZ1;run;1.1SPZ1_run.png;10;3;18;12;1", csv.find { |l| l.start_with?("1.1SPZ1;run") }
+    assert_equal "1LT01;ok;1LT01_ok.png;48;0;8;9;3", csv.find { |l| l.start_with?("1LT01;ok") }
     assert_equal 6, csv.size - 1
     refute_nil bg
   end

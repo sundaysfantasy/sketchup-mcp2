@@ -27,6 +27,9 @@ module SCHmiExport
       # "suprafete" = recolorare materiale; "linii" = culoarea liniilor
       # (pentru stiluri line-art, unde materialele nu se vad).
       "colorare_stari" => "suprafete",
+      # Partile unui obiect acoperite de geometrie statica (din fundal) devin
+      # transparente, ca obiectul sa ramana "in spate" in HMI.
+      "taie_acoperite" => true,
       "stari" => {
         "P" => [
           { "nume" => "stop", "culoare" => nil },
@@ -63,6 +66,7 @@ module SCHmiExport
       errors << "scena trebuie sa fie text" unless cfg["scena"].is_a?(String)
       errors << "stil trebuie sa fie text (gol = stilul curent)" unless cfg["stil"].is_a?(String)
       errors << "folder trebuie sa fie text" unless cfg["folder"].is_a?(String)
+      errors << "taie_acoperite trebuie sa fie true/false" unless [true, false].include?(cfg["taie_acoperite"])
       errors << "colorare_stari trebuie sa fie \"suprafete\" sau \"linii\"" unless COLORING_MODES.include?(cfg["colorare_stari"])
       stari = cfg["stari"]
       if !stari.is_a?(Hash) || !stari["implicit"].is_a?(Array)
@@ -143,13 +147,15 @@ module SCHmiExport
     # Ce determina pozitiile: daca difera, exportul partial nu mai e aliniat.
     FINGERPRINT_LABELS = { "camera" => "camera", "latime" => "latimea", "inaltime" => "inaltimea",
                            "supersampling" => "supersampling", "stil" => "stilul",
-                           "colorare_stari" => "colorarea starilor" }.freeze
+                           "colorare_stari" => "colorarea starilor",
+                           "taie_acoperite" => "taierea partilor acoperite" }.freeze
 
     def self.fingerprint(cfg, cam)
       cam_vals = [cam[:eye], cam[:target], cam[:up]].flat_map { |p| p.to_a.map { |v| v.to_f.round(3) } } +
                  [cam[:persp] ? 1 : 0, cam[:persp] ? cam[:fov].to_f.round(3) : cam[:height].to_f.round(3)]
       { "camera" => cam_vals, "latime" => cfg["latime"], "inaltime" => cfg["inaltime"],
-        "supersampling" => cfg["supersampling"], "stil" => cfg["stil"], "colorare_stari" => cfg["colorare_stari"] }
+        "supersampling" => cfg["supersampling"], "stil" => cfg["stil"], "colorare_stari" => cfg["colorare_stari"],
+        "taie_acoperite" => cfg["taie_acoperite"] }
     end
 
     def self.fingerprint_diff(old, new)
@@ -436,6 +442,76 @@ module SCHmiExport
       out
     end
 
+    # Diferenta minima (suma pe canale) intre randarea cu obiect si cea fara,
+    # ca pixelul sa fie socotit "obiect vizibil".
+    MASK_TOLERANCE = 6
+
+    # Acoperirea vizibila a obiectului, la rezolutia mica, pe dreptunghiul box
+    # (coordonate mici): 0 = acoperit complet de geometrie statica, 255 = vizibil.
+    # with_obj = randarea cu obiectul (culoare unica) si geometria statica,
+    # without = aceeasi randare fara obiect; amandoua la rezolutia mare (x s).
+    # Un pixel mic e media celor s x s pixeli mari, deci taietura are margini fine.
+    def self.coverage(with_obj, without, box, s)
+      raise "Randari de marimi diferite" unless with_obj.width == without.width && with_obj.height == without.height
+      x0, y0, x1, y1 = box
+      lw = x1 - x0 + 1
+      n = s * s
+      bpp = with_obj.bpp
+      out = String.new(capacity: lw * (y1 - y0 + 1), encoding: Encoding::BINARY)
+      (y0..y1).each do |ly|
+        counts = Array.new(lw, 0)
+        s.times do |dy|
+          y = ly * s + dy
+          a = with_obj.row_slice(y, x0 * s, (x1 + 1) * s - 1)
+          b = without.row_slice(y, x0 * s, (x1 + 1) * s - 1)
+          next if a == b
+          av = a.unpack("C*")
+          bv = b.unpack("C*")
+          (lw * s).times do |i|
+            o = i * bpp
+            d = (av[o] - bv[o]).abs + (av[o + 1] - bv[o + 1]).abs + (av[o + 2] - bv[o + 2]).abs
+            counts[i / s] += 1 if d > MASK_TOLERANCE
+          end
+        end
+        out << counts.map { |c| (c * 255 + n / 2) / n }.pack("C*")
+      end
+      out
+    end
+
+    # Inmulteste alfa din rgba cu acoperirea (un octet pe pixel, aceeasi ordine).
+    def self.apply_coverage(rgba, cov)
+      raise "Masca de alta marime" unless cov.bytesize * 4 == rgba.bytesize
+      out = rgba.dup
+      cov.bytesize.times do |i|
+        c = cov.getbyte(i)
+        next if c == 255
+        o = i * 4 + 3
+        a = (out.getbyte(o) * c + 127) / 255
+        if a.zero?
+          out.setbyte(o - 3, 0)
+          out.setbyte(o - 2, 0)
+          out.setbyte(o - 1, 0)
+        end
+        out.setbyte(o, a)
+      end
+      out
+    end
+
+    # Ordinea de asezare in HMI: 1 = cel mai departe de camera (se pune primul,
+    # dedesubt). depths = {nume => distanta pe directia de privire}.
+    def self.layer_order(depths)
+      depths.sort_by { |n, d| [-d, n] }.each_with_index.map { |(n, _), i| [n, i + 1] }.to_h
+    end
+
+    # Distanta lui p fata de ochi, pe directia de privire (merge si la paralel).
+    def self.view_depth(eye, target, p)
+      e = eye.to_a.map(&:to_f)
+      d = target.to_a.map(&:to_f).zip(e).map { |a, b| a - b }
+      len = Math.sqrt(d.sum { |v| v * v })
+      len = 1.0 if len.zero?
+      p.to_a.map(&:to_f).zip(e).each_with_index.sum { |(a, b), i| (a - b) * d[i] / len }
+    end
+
     def self.png_chunk(type, data)
       [data.bytesize].pack("N") + type + data + [Zlib.crc32(type + data)].pack("N")
     end
@@ -452,8 +528,8 @@ module SCHmiExport
     end
 
     def self.csv_lines(rows)
-      ["obiect;stare;fisier;x;y;latime;inaltime"] +
-        rows.map { |r| [r["obiect"].to_s.tr(";", "_"), r["stare"], r["fisier"], r["x"], r["y"], r["latime"], r["inaltime"]].join(";") }
+      ["obiect;stare;fisier;x;y;latime;inaltime;ordine"] +
+        rows.map { |r| [r["obiect"].to_s.tr(";", "_"), r["stare"], r["fisier"], r["x"], r["y"], r["latime"], r["inaltime"], r["ordine"]].join(";") }
     end
   end
 end

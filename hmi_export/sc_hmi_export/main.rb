@@ -12,7 +12,11 @@ module SCHmiExport
     "DisplayFog" => false, "DisplayWatermarks" => false,
   }.freeze
   # EdgeColorMode / ForegroundColor: schimbate la starile din modul "linii".
-  SAVED_RO_KEYS = (CUTOUT_RO.keys + %w[BackgroundColor EdgeColorMode ForegroundColor]).freeze
+  # Randarea pentru masca de acoperire: umbrit simplu, culorile materialelor
+  # (indiferent de stil), obiectul vopsit intr-o culoare unica.
+  MASK_RO = { "RenderMode" => 2, "DisplayColorByLayer" => false }.freeze
+  MASK_COLOR = "#ff00ff"
+  SAVED_RO_KEYS = (CUTOUT_RO.keys + MASK_RO.keys + %w[BackgroundColor EdgeColorMode ForegroundColor]).freeze
 
   # ---------- configurare ----------
 
@@ -229,6 +233,34 @@ module SCHmiExport
   # Randeaza ce lasa blocul vizibil, o data pe negru si o data pe alb, intr-o
   # operatie anulata dupa fiecare randare (modelul ramane neschimbat).
   # Intoarce {black: Bmp, white: Bmp}.
+  # O randare pentru masca de acoperire, fara umbre (o umbra a obiectului pe
+  # geometria din fata lui ar parea "obiect vizibil"). Toate schimbarile se
+  # anuleaza / pun la loc imediat.
+  def self.render_mask(model, view, ro, saved_ro, file, width, height, label)
+    si = model.shadow_info
+    shadows = si["DisplayShadows"]
+    model.start_operation(label, true)
+    begin
+      yield
+      apply_ro(ro, CUTOUT_RO)
+      apply_ro(ro, MASK_RO)
+      ro["BackgroundColor"] = Sketchup::Color.new("#000000")
+      si["DisplayShadows"] = false if shadows
+      write(view, file, width, height)
+    ensure
+      model.abort_operation
+      apply_ro(ro, saved_ro)
+      si["DisplayShadows"] = shadows if shadows
+    end
+    Logic.read_bmp(file)
+  end
+
+  # Centrul obiectului in coordonate lume (path = instantele de la radacina).
+  def self.world_center(path)
+    tr = path.inject(Geom::Transformation.new) { |m, i| m * i.transformation }
+    path.last.definition.bounds.center.transform(tr).to_a
+  end
+
   def self.render_cutout(model, view, ro, saved_ro, base, width, height, label)
     pair = {}
     [[:black, "#000000"], [:white, "#ffffff"]].each do |bgName, bgColor|

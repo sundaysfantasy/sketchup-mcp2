@@ -99,11 +99,18 @@ module SCHmiExport
         steps << { kind: :bg_render, args: [], label: "Fundal: randare" }
         steps << { kind: :bg_process, args: [], label: "Fundal: calcul transparenta" }
       end
-      @targets.select { |t| @plan[:render].include?(t[:name]) }.each do |t|
+      toRender = @targets.select { |t| @plan[:render].include?(t[:name]) }
+      @mask = @cfg["taie_acoperite"] && !toRender.empty?
+      steps << { kind: :mask_base_render, args: [], label: "Masca: randare fara obiecte" } if @mask
+      toRender.each do |t|
         Logic.states_for(t[:tip], @cfg["stari"]).each do |state, color|
           what = state.empty? ? t[:name] : "#{t[:name]} #{state}"
           steps << { kind: :obj_render, args: [t, state, color], label: "#{what}: randare" }
           steps << { kind: :obj_process, args: [t, state], label: "#{what}: decupare" }
+        end
+        if @mask
+          steps << { kind: :mask_render, args: [t], label: "#{t[:name]}: masca acoperire, randare" }
+          steps << { kind: :mask_process, args: [t], label: "#{t[:name]}: masca acoperire, calcul" }
         end
         steps << { kind: :obj_write, args: [t], label: "#{t[:name]}: scriere PNG" }
       end
@@ -190,6 +197,33 @@ module SCHmiExport
       @pair = nil
     end
 
+    def mask_base_render
+      use_export_camera
+      @maskBase = SCHmiExport.render_mask(@model, @view, @ro, @savedRo, File.join(@tmp, "masca_baza.bmp"),
+                                          @bigW, @bigH, "HMI masca") { hide_targets }
+    end
+
+    # Obiectul vopsit cu o culoare unica, celelalte obiecte bifate ascunse,
+    # geometria statica vizibila (cea care il poate acoperi).
+    def mask_render(t)
+      return unless t[:box]
+      use_export_camera
+      @maskObj = SCHmiExport.render_mask(@model, @view, @ro, @savedRo, File.join(@tmp, "masca_obj.bmp"),
+                                         @bigW, @bigH, "HMI masca #{t[:name]}") do
+        @targets.each { |o| o[:inst].hidden = true unless o.equal?(t) }
+        SCHmiExport.paint(@model, t[:inst], SCHmiExport::MASK_COLOR)
+      end
+    end
+
+    def mask_process(t)
+      return unless t[:box]
+      t[:coverage] = Logic.coverage(@maskObj, @maskBase, t[:box], @ss)
+      @maskObj = nil
+      if t[:coverage].each_byte.none? { |c| c > 0 }
+        @log << "#{t[:name]}: e acoperit complet de alte obiecte; imaginile ies transparente."
+      end
+    end
+
     def obj_write(t)
       old = @prev && @prev["obiecte"][t[:name]]
       delete_files(old["fisiere"]) if old
@@ -205,11 +239,14 @@ module SCHmiExport
       h = box[3] - box[1] + 1
       t[:renders].each do |state, (rb, rw)|
         name = Logic.state_file(t[:base], state)
-        File.binwrite(File.join(@out_dir, name), Logic.encode_png(w, h, Logic.compose_rgba(rb, rw, box)))
+        rgba = Logic.compose_rgba(rb, rw, box)
+        rgba = Logic.apply_coverage(rgba, t[:coverage]) if t[:coverage]
+        File.binwrite(File.join(@out_dir, name), Logic.encode_png(w, h, rgba))
         files << name
         @rows << { "obiect" => t[:name], "stare" => state, "fisier" => name, "x" => box[0], "y" => box[1], "latime" => w, "inaltime" => h }
       end
       t[:renders] = nil
+      t[:coverage] = nil
     end
 
     # Sterge doar fisiere .png din folderul de iesire, dupa nume simplu.
@@ -238,6 +275,10 @@ module SCHmiExport
           rows.concat(prevRows.select { |r| r["obiect"] == n })
         end
       end
+      eye = @exportCam[:eye]
+      target = @exportCam[:target]
+      order = Logic.layer_order(@targets.map { |t| [t[:name], Logic.view_depth(eye, target, SCHmiExport.world_center(t[:path]))] })
+      rows = rows.map { |r| r.merge("ordine" => order[r["obiect"]]) }
       File.write(File.join(@out_dir, "pozitii.csv"), Logic.csv_lines(rows).join("\r\n") + "\r\n")
       manifest = { "data" => Time.now.strftime("%Y-%m-%d %H:%M"), "amprenta" => @fingerprint,
                    "obiecte" => objects, "randuri" => rows }
@@ -259,7 +300,9 @@ module SCHmiExport
       @styles.selected_style = @origStyle if @origStyle && @styles.selected_style != @origStyle
       SCHmiExport.restore_camera(@view, @savedCam) if @savedCam
       FileUtils.rm_rf(@tmp) if @tmp
-      @targets.each { |t| t[:renders] = nil }
+      @targets.each { |t| t[:renders] = nil; t[:coverage] = nil }
+      @maskBase = nil
+      @maskObj = nil
     end
   end
 end

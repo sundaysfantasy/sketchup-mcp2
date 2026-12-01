@@ -53,7 +53,7 @@ class TestHmiLogic < Minitest::Test
     assert_empty L.fingerprint_diff(a, b)
     c = L.fingerprint(cfg.merge("latime" => 100), cam.merge(eye: [0, 0, 2]))
     assert_equal %w[camera latimea], L.fingerprint_diff(a, c)
-    assert_equal 6, L.fingerprint_diff(nil, a).size
+    assert_equal 7, L.fingerprint_diff(nil, a).size
   end
 
   def test_states
@@ -201,6 +201,46 @@ class TestHmiLogic < Minitest::Test
     assert_equal 0, px.call(3, 2)[3]
   end
 
+  # Cadrul mare 4x2 (s = 2) -> doi pixeli mici. Blocul stang: 1 din 4 pixeli
+  # mari difera; blocul drept: toti.
+  def test_coverage_fractional
+    base = Array.new(2) { Array.new(4) { [10, 20, 30] } }
+    obj = base.map(&:dup)
+    obj[0][0] = [255, 0, 255]
+    [[0, 2], [0, 3], [1, 2], [1, 3]].each { |y, x| obj[y][x] = [200, 0, 200] }
+    cov = L.coverage(bmp(obj), bmp(base), [0, 0, 1, 0], 2)
+    assert_equal [64, 255], cov.unpack("C*")
+    noise = base.map(&:dup)
+    noise[1][1] = [12, 21, 31] # sub prag
+    assert_equal [0, 0], L.coverage(bmp(noise), bmp(base), [0, 0, 1, 0], 2).unpack("C*")
+  end
+
+  def test_apply_coverage
+    rgba = [10, 20, 30, 255, 40, 50, 60, 128, 1, 2, 3, 255].pack("C*")
+    out = L.apply_coverage(rgba, [255, 128, 0].pack("C*"))
+    assert_equal [10, 20, 30, 255, 40, 50, 60, 64, 0, 0, 0, 0], out.unpack("C*")
+    assert_raises(RuntimeError) { L.apply_coverage(rgba, [1].pack("C")) }
+  end
+
+  def test_layer_order_and_depth
+    assert_in_delta 5.0, L.view_depth([0, 0, 0], [2, 0, 0], [5, 7, 1]), 1e-9
+    assert_in_delta 0.0, L.view_depth([0, 0, 0], [0, 0, 0], [0, 0, 0]), 1e-9
+    assert_equal({ "B" => 1, "A" => 2, "C" => 3 }, L.layer_order({ "A" => 10, "B" => 20, "C" => 1 }))
+    assert_equal({ "A" => 1, "B" => 2 }, L.layer_order({ "B" => 5, "A" => 5 }))
+  end
+
+  def test_occlusion_setting_and_fingerprint
+    cfg, errors = L.merge_config({})
+    assert_empty errors
+    assert_equal true, cfg["taie_acoperite"]
+    _, errors = L.merge_config({ "taie_acoperite" => "da" })
+    assert_equal 1, errors.size
+    cam = { eye: [0, 0, 1], target: [1, 0, 0], up: [0, 0, 1], persp: true, fov: 35.0 }
+    a = L.fingerprint(cfg, cam)
+    b = L.fingerprint(cfg.merge("taie_acoperite" => false), cam)
+    assert_equal ["taierea partilor acoperite"], L.fingerprint_diff(a, b)
+  end
+
   def test_coloring_mode_setting
     cfg, errors = L.merge_config({})
     assert_empty errors
@@ -306,7 +346,8 @@ class TestHmiLogic < Minitest::Test
   def test_csv
     lines = L.csv_lines([{ "obiect" => "1.1PIT01", "stare" => "run", "fisier" => "1.1PIT01_run.png", "x" => 1, "y" => 2, "latime" => 3, "inaltime" => 4 },
                          { "obiect" => "a;b", "stare" => "", "fisier" => "a_b.png", "x" => 0, "y" => 0, "latime" => 1, "inaltime" => 1 }])
-    assert_equal "1.1PIT01;run;1.1PIT01_run.png;1;2;3;4", lines[1]
-    assert_equal "a_b;;a_b.png;0;0;1;1", lines[2]
+    assert_equal "obiect;stare;fisier;x;y;latime;inaltime;ordine", lines[0]
+    assert_equal "1.1PIT01;run;1.1PIT01_run.png;1;2;3;4;", lines[1]
+    assert_equal "a_b;;a_b.png;0;0;1;1;", lines[2]
   end
 end

@@ -75,6 +75,9 @@
   <label>Colorare stari</label>
   <div><select id="colorare_stari"><option value="suprafete">suprafete (materiale)</option><option value="linii">linii (stiluri line-art)</option></select>
   <div class="hint">linii = culoarea starii pe muchii si contur (EdgeColorMode = culoare unica); fundalul pastreaza liniile din stil. Schimbarea cere export complet.</div></div>
+  <label>Taie partile acoperite</label>
+  <div><input type="checkbox" id="taie_acoperite">
+  <div class="hint">Partile unui obiect ascunse in model in spatele geometriei statice (din fundal) devin transparente, ca obiectul sa ramana in spate in HMI. Doua obiecte bifate care se suprapun nu se taie intre ele: le asezi in EasyBuilder dupa coloana "ordine" din pozitii.csv (1 = cel mai in spate). Schimbarea cere export complet.</div></div>
   <label>Fundal transparent</label>
   <input type="checkbox" id="fundal_transparent" style="justify-self:start">
   <label>Margine obiect (px)</label>
@@ -171,6 +174,7 @@ function load(cfg, pages, styles) {
   });
   document.getElementById('supersampling').value = String(cfg.supersampling);
   document.getElementById('fundal_transparent').checked = cfg.fundal_transparent;
+  document.getElementById('taie_acoperite').checked = cfg.taie_acoperite !== false;
   document.getElementById('stari').innerHTML = '';
   cfg.rows.forEach(addRow);
   renderObjects();
@@ -266,6 +270,7 @@ function collect() {
     stil: document.getElementById('stil').value,
     colorare_stari: document.getElementById('colorare_stari').value,
     fundal_transparent: document.getElementById('fundal_transparent').checked,
+    taie_acoperite: document.getElementById('taie_acoperite').checked,
     margine_px: parseInt(document.getElementById('margine_px').value, 10),
     folder: document.getElementById('folder').value,
     rows: rows,
