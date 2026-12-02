@@ -4,32 +4,35 @@ Exporta imagini PNG pentru ecrane HMI 3D (EasyBuilder): un fundal si cate o imag
 
 ## Folosire
 
-1. Da nume de instanta obiectelor (Entity Info -> Instance), in orice conventie: `1.1PIT01`, `2MV01`, `HMI_P01`.
-2. Extensions -> HMI Export -> Obiecte si setari... In tab-ul **Obiecte** apar grupurile si componentele cu nume, de la orice adancime, mai putin cele care contin alte obiecte cu nume (statii, zone: raman in fundal):
-   - **Export**: obiectul primeste imagini proprii si e scos din fundal. Ce nu e bifat ramane in fundal.
-   - **Stari**: tipul din tabelul de stari, sau `(fara stari)` = o singura imagine in culorile din model. La bifare se propune tipul dupa primul grup de litere din nume care are rand in tabel (`1.1PIT01` -> `PIT`; `SP*` acopera `SPZ`, `SPK`).
-   - **Modifica**: obiectele refacute la exportul partial.
-   - Click pe nume = selectie in model; `Export = selectia` / `Modifica = selectia` iau obiectele din selectia SketchUp (Modifica si din interiorul grupurilor selectate).
-   - Bifele si tipurile se salveaza in model, ca atribute pe instante (dictionarul `SC_HMI`), deci merg cu fisierul .skp.
-3. Camera vine din scena setata (implicit `HMI`); daca scena lipseste, se foloseste camera curenta.
-4. Butoane de export:
-   - **Export complet**: fundal si toate obiectele bifate.
-   - **Export doar bifatele la Modifica**: doar imaginile lor si randurile lor din `pozitii.csv`; restul fisierelor raman.
-   - **Export doar fundal**: dupa o modificare in model care nu e obiect bifat.
+**1. Marcare (o data, in model).** Click dreapta pe un grup sau o componenta -> HMI:
+- `Dinamic` -> tip (din tabelul de stari, sau `fara stari` = o singura imagine in culorile din model);
+- `Static` = scoate marcajul;
+- prima linie arata starea obiectului (`Stare: ✓ Dinamic (P)` / `Stare: static`).
 
-   La exportul partial: daca s-au schimbat camera, rezolutia, supersampling sau stilul fata de ultimul export, extensia refuza (pozitiile nu s-ar mai potrivi). Obiectele bifate sau debifate de la ultimul export si cele cu tip schimbat se refac automat, iar fundalul se reface cand se schimba lista. Fisierele obiectelor scoase din export se sterg.
+Marchezi doar ce isi schimba culoarea (pompe, vane, senzori), la orice adancime; grupurile de statii/zone nu se marcheaza si raman in fundal. Obiectele dinamice trebuie sa aiba nume de instanta (Entity Info -> Instance): din nume iese numele fisierului. Marcajul e un atribut pe instanta (dictionarul `SC_HMI`: `dinamic`, `tip`), un pas de Undo. Marcarea ca Static nu sterge nimic pe loc.
 
-Extensions -> HMI Export -> Export complet porneste direct exportul complet.
+**2. Verificare (fara schimbari in model).**
+- Extensions -> HMI Export -> **Arata dinamicele**: chenar colorat pe tip in jurul fiecarui obiect dinamic vizibil acum, cu numele si tipul; rosu = fara nume sau nume duplicat. Esc = iesire.
+- **Selecteaza toate dinamicele**: le selecteaza (doar cele vizibile acum).
+- **Setari...** -> tab-ul Obiecte dinamice: lista de control (nume, tip, cale, vizibil acum); aici se poate schimba tipul.
 
-Exportul ruleaza pe pasi (randare / decupare pe fiecare obiect si stare), cu bara de progres si buton Opreste in fereastra. Nu modifica modelul cat ruleaza.
+**3. Export.**
+- **Export complet**: fundal + toate obiectele dinamice vizibile in scena de export. Fisierele obiectelor care nu mai sunt dinamice/vizibile se sterg din folderul scenei.
+- **Export selectie**: doar obiectele dinamice din selectia SketchUp (si din grupurile selectate, de ex. o statie intreaga). Restul fisierelor raman. Obiectele selectate care nu se vad in scena se sar si apar in mesaj. Refuzat daca lista obiectelor dinamice din scena s-a schimbat de la ultimul export (atunci Export complet) sau daca s-a schimbat amprenta (camera, rezolutie, supersampling, stil, colorare stari, taiere parti acoperite). Obiectele cu tip schimbat se refac automat.
+- Inainte de pornire apare un rezumat (scena, folder, ce se randeaza) cu OK / Cancel.
+- Setarile se citesc din `hmi_export.json` la fiecare export. Butoanele din fereastra salveaza intai; daca fisierul s-a schimbat de cand ai deschis fereastra, nu il suprascriu, ci il reincarca.
 
-Ascunderea si recolorarea se fac in operatii anulate imediat dupa fiecare randare; singura modificare in model e salvarea bifelor (un pas de Undo).
+**Scena de export** se aplica toata: camera, tag-urile si folderele de tag-uri vizibile, obiectele ascunse. Scena trebuie sa existe si sa fie salvata cu tag-urile (Scenes -> "Visible Tags"). "Vizibil" = obiectul si toti parintii nu sunt ascunsi, iar tag-urile lor (si folderele) sunt vizibile in scena. Starea modelului se pune la loc dupa fiecare randare si la final, eroare sau oprire.
 
-Reguli: numele obiectelor bifate trebuie sa fie unice si sa dea nume de fisier diferite; un obiect bifat nu poate fi in interiorul altui obiect bifat.
+**Reguli:** nume unice intre obiectele dinamice vizibile in scena (si ca fisier, fara diferente de majuscule); un obiect dinamic nu poate fi in interiorul altui obiect dinamic.
+
+**Marcaje vechi** (0.8 si mai vechi): la prima actiune pe model se convertesc o data: `export_bak = true` -> Dinamic (cu `tip`), apoi `export = true` -> Dinamic, `export = false` -> Static; cheile vechi se sterg.
+
+Exportul ruleaza pe pasi, cu progres in bara de stare (si in fereastra, daca e deschisa). Nu modifica modelul cat ruleaza.
 
 ## Iesire
 
-- `BG.png`: cadrul intreg, fara obiectele bifate (transparent daca `fundal_transparent` e true).
+- `BG.png`: cadrul intreg, fara obiectele dinamice (transparent daca `fundal_transparent` e true).
 - `<nume>_<stare>.png` (sau `<nume>.png` fara stari): decupate, toate starile unui obiect au aceeasi pozitie si marime. In numele de fisier diacriticele se elimina, iar caracterele care nu sunt litera, cifra, `.`, `_` sau `-` devin `_`.
 - `pozitii.csv`: `obiect;stare;fisier;x;y;latime;inaltime;ordine`, x/y fata de coltul stanga-sus al fundalului; `obiect` = numele din model; `ordine` = ordinea de asezare in EasyBuilder (1 = cel mai departe de camera, se pune primul, dedesubt).
 - `export_hmi.json`: starea ultimului export (amprenta cadrului, obiecte, fisiere), folosita la exportul partial.
@@ -40,9 +43,9 @@ Setarile se editeaza in tab-ul Setari si se salveaza in `C:\Claude\HMI\hmi_expor
 
 | Cheie | Implicit | Ce face |
 |---|---|---|
-| `scena` | `HMI` | scena din care se ia camera |
+| `scena` | `HMI` | scena de export: camera, tag-uri, obiecte ascunse; trebuie sa existe si sa aiba tag-urile salvate |
 | `latime`, `inaltime` | 1536, 864 | marimea cadrului in pixeli |
-| `folder` | `C:/Claude/HMI/{model}` | folderul de iesire; `{model}` = numele fisierului .skp; trebuie sa fie sub `C:\Claude` |
+| `folder` | `C:/Claude/HMI/{model}/{scena}` | folderul de iesire; `{model}` = numele fisierului .skp, `{scena}` = scena de export (un folder pe scena, cu propriul `export_hmi.json`); trebuie sa fie sub `C:\Claude` |
 | `fundal_transparent` | `true` | cer si culoarea de fundal eliminate din `BG.png` |
 | `margine_px` | 2 | margine in jurul fiecarui obiect decupat |
 | `taie_acoperite` | `true` | partile obiectului acoperite in model de geometrie statica devin transparente (vezi mai jos) |
@@ -65,12 +68,12 @@ Tipul poate contine `*` si `?` (wildcard, doar pentru propunerea automata). Obie
 
 Fiecare stare se randeaza cu obiectul izolat, deci imaginea il arata intreg. Pus peste `BG.png`, ar iesi in fata unei tevi sau a unui perete care il acopera in model. Cu `taie_acoperite` = true (implicit), extensia calculeaza o masca de acoperire pentru fiecare obiect:
 
-1. o randare cu toate obiectele bifate ascunse (o data pe export);
-2. pentru fiecare obiect, o randare cu obiectul vopsit magenta, celelalte obiecte bifate ascunse si geometria statica vizibila.
+1. o randare cu toate obiectele dinamice ascunse (o data pe export);
+2. pentru fiecare obiect, o randare cu obiectul vopsit magenta, celelalte obiecte dinamice ascunse si geometria statica vizibila.
 
 Ambele se fac in modul umbrit simplu (`RenderMode` 2, fara culoare pe tag, fara umbre), indiferent de stil. Unde cele doua randari difera, obiectul se vede; unde sunt identice, e acoperit. Masca se calculeaza la rezolutia mare si se micsoreaza, deci taietura are margini fine. Alfa fiecarei stari se inmulteste cu masca: partea acoperita devine transparenta, iar in HMI se vede geometria din fundal. Masca e una pe obiect, comuna tuturor starilor (starile doar recoloreaza).
 
-- Doua obiecte bifate care se suprapun nu se taie intre ele: le asezi in EasyBuilder dupa coloana `ordine` (distanta pe directia de privire pana la centrul obiectului).
+- Doua obiecte dinamice care se suprapun nu se taie intre ele: le asezi in EasyBuilder dupa coloana `ordine` (distanta pe directia de privire pana la centrul obiectului).
 - Geometria statica transparenta (sticla) e tratata ca opaca.
 - Un obiect acoperit complet primeste imagini transparente si un mesaj la final.
 - Costul: o randare in plus pe obiect si una pe export.

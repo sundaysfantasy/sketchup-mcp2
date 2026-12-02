@@ -1,0 +1,38 @@
+{
+  "scena": "HMI",
+  "latime": 1536,
+  "inaltime": 864,
+  "folder": "C:/Claude/HMI/{model}/{scena}",
+  "fundal_transparent": true,
+  "margine_px": 2,
+  "supersampling": 2,
+  "stil": "",
+  "colorare_stari": "suprafete",
+  "taie_acoperite": true,
+  "stari": {
+    "P": [
+      {
+        "nume": "stop",
+        "culoare": null
+      },
+      {
+        "nume": "run",
+        "culoare": "#2ecc40"
+      },
+      {
+        "nume": "fault",
+        "culoare": "#ff4136"
+      }
+    ],
+    "implicit": [
+      {
+        "nume": "ok",
+        "culoare": null
+      },
+      {
+        "nume": "alarm",
+        "culoare": "#ff4136"
+      }
+    ]
+  }
+}

@@ -11,11 +11,13 @@ module SCHmiExport
 
     attr_reader :total, :done, :log, :out_dir, :rows, :plan, :mode, :rendered
 
-    # mode: "tot" | "obiecte" | "fundal"; refa = numele obiectelor de refacut
-    # (doar la "obiecte").
-    def initialize(cfg, mode = "tot", refa = [])
+    # targets = obiectele dinamice vizibile in scena (SCHmiExport.dynamic_objects),
+    # scene = SceneView. mode: "tot" | "obiecte"; refa = numele obiectelor de
+    # refacut (doar la "obiecte"); notes = mesaje de afisat.
+    def initialize(cfg, targets, scene, mode = "tot", refa = [], notes = [])
       @cfg = cfg
       @mode = mode
+      @scene = scene
       @model = Sketchup.active_model
       @view = @model.active_view
       @ro = @model.rendering_options
@@ -25,10 +27,10 @@ module SCHmiExport
       @bigW = @width * @ss
       @bigH = @height * @ss
       @full = [0, 0, @width - 1, @height - 1]
-      @out_dir = Logic.output_dir(cfg["folder"], @model.title)
+      @out_dir = Logic.output_dir(cfg["folder"], @model.title, scene.name)
       raise "Folderul trebuie sa fie sub C:\\Claude (ai dat: #{@out_dir})" unless Logic.allowed_output?(@out_dir)
 
-      @targets = SCHmiExport.export_targets(@model)
+      @targets = targets
       @styles = @model.styles
       @exportStyle = nil
       unless cfg["stil"].empty?
@@ -36,14 +38,8 @@ module SCHmiExport
         raise "Stilul '#{cfg['stil']}' nu exista in model" unless @exportStyle
       end
 
-      @log = []
-      page = @model.pages[cfg["scena"]]
-      if page
-        @exportCam = SCHmiExport.save_camera_of(page.camera)
-      else
-        @exportCam = SCHmiExport.save_camera(@view)
-        @log << "Scena '#{cfg['scena']}' nu exista; am folosit camera curenta."
-      end
+      @log = notes.dup
+      @exportCam = SCHmiExport.save_camera_of(scene.page.camera)
       @fingerprint = Logic.fingerprint(cfg, @exportCam)
       @prev = SCHmiExport.read_manifest(@out_dir)
       if mode != "tot" && @prev
@@ -55,7 +51,7 @@ module SCHmiExport
       current = @targets.map { |t| [t[:name], t[:tip]] }.to_h
       @plan = Logic.plan(mode, @prev, current, refa)
       @log.concat(@plan[:notes])
-      @log << "Niciun obiect bifat la Export: am exportat doar fundalul." if @targets.empty?
+      @log << "Niciun obiect dinamic vizibil in scena: se exporta doar fundalul." if @targets.empty?
 
       @rows = []
       @objects = {}
@@ -68,6 +64,14 @@ module SCHmiExport
 
     def finished?
       @finished
+    end
+
+    def scene_name
+      @scene.name
+    end
+
+    def target_count
+      @targets.size
     end
 
     # Textul pasului urmator, pentru bara de progres.
@@ -145,18 +149,34 @@ module SCHmiExport
       @targets.each { |t| t[:inst].hidden = true }
     end
 
+    # O randare cu scena aplicata (in blocul randarii); dupa ea, starea modelului
+    # (tag-uri, foldere, obiecte ascunse) se pune la loc chiar daca anularea
+    # operatiei n-a facut-o.
+    def scened
+      yield
+    ensure
+      @scene.restore!
+    end
+
     def bg_render
       use_export_camera
       if @cfg["fundal_transparent"]
-        @bgPair = SCHmiExport.render_cutout(@model, @view, @ro, @savedRo, File.join(@tmp, "BG"), @bigW, @bigH, "HMI fundal") { hide_targets }
+        @bgPair = scened do
+          SCHmiExport.render_cutout(@model, @view, @ro, @savedRo, File.join(@tmp, "BG"), @bigW, @bigH, "HMI fundal") do
+            @scene.apply!
+            hide_targets
+          end
+        end
       else
         file = File.join(@tmp, "BG_big.bmp")
         @model.start_operation("HMI fundal", true)
         begin
+          @scene.apply!
           hide_targets
           SCHmiExport.write(@view, file, @bigW, @bigH)
         ensure
           @model.abort_operation
+          @scene.restore!
         end
         bmp = Logic.read_bmp(file)
         @bgPair = { black: bmp, white: bmp }
@@ -174,12 +194,15 @@ module SCHmiExport
     def obj_render(t, state, color)
       use_export_camera
       base = File.join(@tmp, "obj_#{@done}")
-      @pair = SCHmiExport.render_cutout(@model, @view, @ro, @savedRo, base, @bigW, @bigH, "HMI #{t[:name]} #{state}") do
-        SCHmiExport.hide_others(@model, t[:path])
-        if @cfg["colorare_stari"] == "linii"
-          SCHmiExport.color_lines(@ro, color)
-        elsif color
-          SCHmiExport.paint(@model, t[:inst], color)
+      @pair = scened do
+        SCHmiExport.render_cutout(@model, @view, @ro, @savedRo, base, @bigW, @bigH, "HMI #{t[:name]} #{state}") do
+          @scene.apply!
+          SCHmiExport.hide_others(@model, t[:path])
+          if @cfg["colorare_stari"] == "linii"
+            SCHmiExport.color_lines(@ro, color)
+          elsif color
+            SCHmiExport.paint(@model, t[:inst], color)
+          end
         end
       end
     end
@@ -199,19 +222,27 @@ module SCHmiExport
 
     def mask_base_render
       use_export_camera
-      @maskBase = SCHmiExport.render_mask(@model, @view, @ro, @savedRo, File.join(@tmp, "masca_baza.bmp"),
-                                          @bigW, @bigH, "HMI masca") { hide_targets }
+      @maskBase = scened do
+        SCHmiExport.render_mask(@model, @view, @ro, @savedRo, File.join(@tmp, "masca_baza.bmp"),
+                                @bigW, @bigH, "HMI masca") do
+          @scene.apply!
+          hide_targets
+        end
+      end
     end
 
-    # Obiectul vopsit cu o culoare unica, celelalte obiecte bifate ascunse,
+    # Obiectul vopsit cu o culoare unica, celelalte obiecte dinamice ascunse,
     # geometria statica vizibila (cea care il poate acoperi).
     def mask_render(t)
       return unless t[:box]
       use_export_camera
-      @maskObj = SCHmiExport.render_mask(@model, @view, @ro, @savedRo, File.join(@tmp, "masca_obj.bmp"),
-                                         @bigW, @bigH, "HMI masca #{t[:name]}") do
-        @targets.each { |o| o[:inst].hidden = true unless o.equal?(t) }
-        SCHmiExport.paint(@model, t[:inst], SCHmiExport::MASK_COLOR)
+      @maskObj = scened do
+        SCHmiExport.render_mask(@model, @view, @ro, @savedRo, File.join(@tmp, "masca_obj.bmp"),
+                                @bigW, @bigH, "HMI masca #{t[:name]}") do
+          @scene.apply!
+          @targets.each { |o| o[:inst].hidden = true unless o.equal?(t) }
+          SCHmiExport.paint(@model, t[:inst], SCHmiExport::MASK_COLOR)
+        end
       end
     end
 
@@ -296,6 +327,7 @@ module SCHmiExport
     def cleanup!
       return unless @started && !@cleaned
       @cleaned = true
+      @scene.restore!
       SCHmiExport.apply_ro(@ro, @savedRo) if @savedRo
       @styles.selected_style = @origStyle if @origStyle && @styles.selected_style != @origStyle
       SCHmiExport.restore_camera(@view, @savedCam) if @savedCam

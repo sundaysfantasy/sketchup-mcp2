@@ -31,18 +31,46 @@ class TestHmiLogic < Minitest::Test
     cur = { "A" => "P", "B" => "MV", "C" => "P" }
     p1 = L.plan("tot", prev, cur)
     assert_equal({ bg: true, render: %w[A B C], remove: %w[D], notes: [] }, p1)
-    p2 = L.plan("obiecte", prev, cur, %w[A X])
-    assert_equal true, p2[:bg]
-    assert_equal %w[A B C], p2[:render]
-    assert_equal %w[D], p2[:remove]
-    assert(p2[:notes].any? { |n| n.include?("X") })
+    assert_equal({ bg: true, render: %w[A], remove: [], notes: [] }, L.plan("tot", nil, { "A" => "P" }))
+    # selectie: lista schimbata -> refuz, cu numele
+    e = assert_raises(RuntimeError) { L.plan("obiecte", prev, cur, %w[A]) }
+    assert_includes e.message, "noi: C"
+    assert_includes e.message, "scoase: D"
+    assert_includes e.message, "Export complet"
     same = { "A" => "P", "B" => "-", "D" => "P" }
-    p3 = L.plan("obiecte", prev, same, %w[B])
-    assert_equal({ bg: false, render: %w[B], remove: [], notes: [] }, p3)
+    assert_equal({ bg: false, render: %w[B], remove: [], notes: [] }, L.plan("obiecte", prev, same, %w[B]))
+    # tip schimbat: refacut si daca nu e selectat
+    retyped = { "A" => "P", "B" => "MV", "D" => "P" }
+    p3 = L.plan("obiecte", prev, retyped, %w[A])
+    assert_equal %w[A B], p3[:render]
+    assert(p3[:notes].any? { |n| n.include?("B") })
     assert_raises(RuntimeError) { L.plan("obiecte", prev, same, []) }
-    p4 = L.plan("fundal", prev, same)
-    assert_equal({ bg: true, render: [], remove: [], notes: [] }, p4)
-    assert_raises(RuntimeError) { L.plan("fundal", nil, same) }
+    assert_raises(RuntimeError) { L.plan("obiecte", nil, same, %w[A]) }
+  end
+
+  def test_mark_state_and_migration
+    assert_equal({ dinamic: false, tip: "implicit" }, L.mark_state({}))
+    assert_equal({ dinamic: true, tip: "P3" }, L.mark_state({ "export" => true, "tip" => "P3" }))
+    # export_bak are prioritate fata de export = false (cele 172 de obiecte v5/v3)
+    assert_equal({ dinamic: true, tip: "P" }, L.mark_state({ "export_bak" => true, "export" => false, "tip" => "P" }))
+    assert_equal({ dinamic: false, tip: "P" }, L.mark_state({ "export" => false, "tip" => "P" }))
+    # formatul nou castiga
+    assert_equal({ dinamic: false, tip: "P" }, L.mark_state({ "dinamic" => false, "export" => true, "tip" => "P" }))
+    assert_nil L.migrate_marks({ "dinamic" => true, "tip" => "P" })
+    assert_nil L.migrate_marks({})
+    assert_equal({ dinamic: true, tip: "P", delete: %w[export export_bak] },
+                 L.migrate_marks({ "export_bak" => true, "export" => false, "tip" => "P" }))
+    assert_equal({ dinamic: true, tip: "implicit", delete: %w[export] }, L.migrate_marks({ "export" => true, "tip" => "implicit" }))
+    assert_equal({ dinamic: false, tip: "P", delete: %w[export] }, L.migrate_marks({ "export" => false, "tip" => "P" }))
+  end
+
+  def test_layer_visibility_and_duplicates
+    assert_equal true, L.layer_visible_in_page(false, false)
+    assert_equal false, L.layer_visible_in_page(true, false)
+    assert_equal false, L.layer_visible_in_page(false, true)
+    assert_equal true, L.layer_visible_in_page(true, true)
+    assert_equal %w[P1 p1], L.duplicate_names(%w[P1 V1 p1 X])
+    assert_empty L.duplicate_names(%w[1.1SPZ01.P1 1.1SPZ01.P2])
   end
 
   def test_fingerprint
@@ -112,8 +140,9 @@ class TestHmiLogic < Minitest::Test
     require "json"
     cfg, errors = L.merge_config(JSON.parse(JSON.generate(L::DEFAULT_CONFIG)))
     assert_empty errors
-    assert_equal "C:/Claude/HMI/parlament_v2", L.output_dir(cfg["folder"], "parlament_v2")
-    assert_equal "C:/Claude/HMI/model", L.output_dir(cfg["folder"], "")
+    assert_equal "C:/Claude/HMI/parlament_v2/HMI_v4c", L.output_dir(cfg["folder"], "parlament_v2", "HMI_v4c")
+    assert_equal "C:/Claude/HMI/model/scena", L.output_dir(cfg["folder"], "", "")
+    assert_equal "C:/Claude/HMI/x", L.output_dir("C:/Claude/HMI/{model}", "x", "HMI")
   end
 
   def test_allowed_output

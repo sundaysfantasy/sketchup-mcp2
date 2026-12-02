@@ -4,8 +4,8 @@ require 'extensions'
 module SCHmiExport
   unless file_loaded?(__FILE__)
     ext = SketchupExtension.new('HMI Export', 'sc_hmi_export/main')
-    ext.description = 'Export PNG pentru ecrane HMI 3D (EasyBuilder): fundal + stari pe obiect, lista de obiecte, export partial'
-    ext.version     = '0.8.2'
+    ext.description = 'Export PNG pentru ecrane HMI 3D (EasyBuilder): marcare Dinamic/Static, scena de export, export complet sau selectie'
+    ext.version     = '0.9.0'
     ext.copyright   = '2026'
     ext.creator     = 'Smart Controls Engineering'
 

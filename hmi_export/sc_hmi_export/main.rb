@@ -2,6 +2,8 @@ require 'fileutils'
 require 'json'
 require_relative 'logic'
 require_relative 'job'
+require_relative 'scene'
+require_relative 'show_tool'
 
 module SCHmiExport
   TMP_MATERIAL = "HMI_tmp_state".freeze
@@ -36,15 +38,14 @@ module SCHmiExport
 
   # ---------- model ----------
 
-  # Toate grupurile / componentele cu nume de instanta, la orice adancime.
+  # Toate grupurile / componentele, la orice adancime, cu sau fara nume.
   # path = instantele de la radacina pana la obiect inclusiv.
-  def self.find_named(entities, path = [], out = [])
+  def self.find_all(entities, path = [], out = [])
     entities.each do |e|
       next unless e.is_a?(Sketchup::Group) || e.is_a?(Sketchup::ComponentInstance)
       p2 = path + [e]
-      name = e.name.to_s.strip
-      out << { inst: e, path: p2, name: name, key: path_key(p2) } unless name.empty?
-      find_named(e.definition.entities, p2, out)
+      out << { inst: e, path: p2, name: e.name.to_s.strip, key: path_key(p2) }
+      find_all(e.definition.entities, p2, out)
     end
     out
   end
@@ -53,98 +54,79 @@ module SCHmiExport
     path.map(&:entityID).join("/")
   end
 
-  def self.marked?(inst)
-    inst.get_attribute(Logic::ATTR_DICT, "export", false) == true
+  def self.attrs_of(inst)
+    d = inst.attribute_dictionary(Logic::ATTR_DICT)
+    d ? d.to_h : {}
   end
 
-  def self.stored_type(inst)
-    inst.get_attribute(Logic::ATTR_DICT, "tip", nil)
+  def self.mark_of(inst)
+    Logic.mark_state(attrs_of(inst))
   end
 
-  # Obiectele bifate la Export, verificate: nume unice (si ca fisier), fara
-  # obiect bifat in interiorul altui obiect bifat.
-  def self.export_targets(model)
-    list = find_named(model.entities).select { |o| marked?(o[:inst]) }
-    list.each do |o|
-      o[:tip] = stored_type(o[:inst]) || "implicit"
-      o[:base] = Logic.file_base(o[:name])
-      raise "Numele '#{o[:name]}' nu da un nume de fisier valid." if o[:base].empty?
-    end
-    seen = {}
-    list.each do |o|
-      k = o[:base].downcase
-      if seen[k]
-        same = seen[k][:inst].equal?(o[:inst])
-        raise "'#{o[:name]}' apare de doua ori: e intr-o componenta folosita de mai multe ori in model." if same
-        raise "Nume care dau acelasi fisier: '#{seen[k][:name]}' si '#{o[:name]}'. Redenumeste unul."
-      end
-      seen[k] = o
-    end
-    insts = list.map { |o| o[:inst] }
-    list.each do |o|
-      outer = o[:path][0...-1].find { |i| insts.any? { |x| x.equal?(i) } }
-      next unless outer
-      raise "'#{o[:name]}' e in interiorul lui '#{outer.name}', bifat si el la Export. Debifeaza unul dintre ele."
-    end
-    list
+  def self.dynamic?(inst)
+    mark_of(inst)[:dinamic]
   end
 
-  # Randurile pentru lista din fereastra.
-  # Grupurile care contin alte obiecte cu nume (statii, zone) nu apar: ele
-  # raman in fundal. Apar doar daca sunt deja bifate, ca sa poata fi debifate.
-  def self.object_rows(model, stari)
-    keys = stari.keys
-    all = find_named(model.entities)
-    containers = {}
-    all.each { |o| o[:path][0...-1].each { |i| containers[i.entityID] = true } }
-    all.reject { |o| containers[o[:inst].entityID] && !marked?(o[:inst]) }.map do |o|
-      { "key" => o[:key], "nume" => o[:name], "cale" => o[:path][0...-1].map { |i| i.name.to_s.strip.empty? ? "(fara nume)" : i.name }.join(" / "),
-        "export" => marked?(o[:inst]), "tip" => stored_type(o[:inst]), "sugestie" => Logic.suggest_type(o[:name], keys) }
-    end
-  end
-
-  # items: [{key, export, tip}]. Scrie atributele intr-un singur pas de Undo,
-  # doar unde s-a schimbat ceva.
-  def self.save_object_flags(model, items)
-    byKey = find_named(model.entities).map { |o| [o[:key], o[:inst]] }.to_h
-    changes = []
-    items.each do |it|
-      inst = byKey[it["key"]]
-      next unless inst
-      exp = it["export"] == true
-      tip = it["tip"].to_s
-      next if marked?(inst) == exp && (!exp || stored_type(inst) == tip)
-      changes << [inst, exp, tip]
-    end
-    return 0 if changes.empty?
-    model.start_operation("HMI Export: lista obiecte", true)
-    changes.each do |inst, exp, tip|
-      inst.set_attribute(Logic::ATTR_DICT, "export", exp)
-      inst.set_attribute(Logic::ATTR_DICT, "tip", tip) if exp
+  # Marcheaza instantele (un pas de Undo). tip = nil -> Static.
+  def self.set_mark(model, insts, tip)
+    model.start_operation(tip ? "HMI: marcheaza dinamic" : "HMI: marcheaza static", true)
+    insts.each do |i|
+      Logic::LEGACY_KEYS.each { |k| i.delete_attribute(Logic::ATTR_DICT, k) }
+      i.set_attribute(Logic::ATTR_DICT, "dinamic", !tip.nil?)
+      i.set_attribute(Logic::ATTR_DICT, "tip", tip) if tip
     end
     model.commit_operation
-    changes.size
   end
 
-  # Cheile randurilor pentru selectia curenta. exact: doar obiectele selectate;
-  # altfel si obiectele numite din interiorul grupurilor selectate.
-  def self.selection_keys(model, exact)
+  # Conversia marcajelor vechi (export / export_bak) la "dinamic", o singura
+  # data pe model. Intoarce cate obiecte s-au convertit.
+  def self.ensure_migrated(model)
+    return 0 if model.get_attribute(Logic::ATTR_DICT, "marcaje", 0).to_i >= 2
+    todo = find_all(model.entities).map { |o| o[:inst] }.uniq.map { |i| [i, Logic.migrate_marks(attrs_of(i))] }.select { |_, m| m }
+    model.start_operation("HMI: conversie marcaje", true)
+    todo.each do |i, m|
+      m[:delete].each { |k| i.delete_attribute(Logic::ATTR_DICT, k) }
+      i.set_attribute(Logic::ATTR_DICT, "dinamic", m[:dinamic])
+      i.set_attribute(Logic::ATTR_DICT, "tip", m[:tip]) if m[:dinamic]
+    end
+    model.set_attribute(Logic::ATTR_DICT, "marcaje", 2)
+    model.commit_operation
+    puts "[HMI Export] marcaje convertite: #{todo.size} obiecte (#{todo.count { |_, m| m[:dinamic] }} dinamice)"
+    todo.size
+  end
+
+  def self.path_text(path)
+    path[0...-1].map { |i| i.name.to_s.strip.empty? ? "(fara nume)" : i.name.strip }.join(" / ")
+  end
+
+  # Obiectele dinamice vizibile in view (SceneView sau CurrentView).
+  # Intoarce {targets:, hidden: [nume nevazute], errors: [text]}.
+  def self.dynamic_objects(model, view)
+    all = find_all(model.entities).select { |o| dynamic?(o[:inst]) }
+    vis, hid = all.partition { |o| view.path_visible?(o[:path]) }
+    errors = []
+    vis.each do |o|
+      o[:tip] = mark_of(o[:inst])[:tip]
+      o[:base] = Logic.file_base(o[:name])
+    end
+    unnamed = vis.select { |o| o[:base].empty? }
+    errors << "Obiecte dinamice fara nume de instanta (in: #{unnamed.map { |o| path_text(o[:path]) }.uniq.join('; ')})." unless unnamed.empty?
+    named = vis - unnamed
+    insts = named.map { |o| o[:inst] }
+    named.each do |o|
+      outer = o[:path][0...-1].find { |i| insts.any? { |x| x.equal?(i) } }
+      errors << "'#{o[:name]}' e in interiorul lui '#{outer.name}', marcat si el dinamic. Marcheaza-l Static pe unul." if outer
+    end
+    dups = Logic.duplicate_names(named.map { |o| o[:name] })
+    errors << "Nume duplicate intre obiectele dinamice vizibile: #{dups.join(', ')}." unless dups.empty?
+    { targets: named, hidden: hid.map { |o| o[:name].empty? ? "(fara nume)" : o[:name] }, errors: errors }
+  end
+
+  # Cheile obiectelor din selectie: obiectele selectate si cele din interiorul
+  # grupurilor selectate.
+  def self.in_selection?(model, path)
     sel = model.selection.to_a
-    find_named(model.entities).select do |o|
-      exact ? sel.any? { |e| e.equal?(o[:inst]) } : o[:path].any? { |i| sel.any? { |e| e.equal?(i) } }
-    end.map { |o| o[:key] }
-  end
-
-  # Selecteaza obiectul in model; daca e in alt context decat cel deschis,
-  # selecteaza grupul de pe primul nivel care il contine.
-  def self.select_key(model, key)
-    o = find_named(model.entities).find { |x| x[:key] == key }
-    return nil unless o
-    ents = model.active_entities
-    pick = o[:path].reverse.find { |i| ents.to_a.any? { |e| e.equal?(i) } } || o[:path].first
-    model.selection.clear
-    model.selection.add(pick)
-    pick.equal?(o[:inst]) ? nil : "Selectat '#{pick.name.to_s.strip.empty? ? '(fara nume)' : pick.name}', care contine '#{o[:name]}'."
+    path.any? { |i| sel.any? { |e| e.equal?(i) } }
   end
 
   def self.read_manifest(dir)
@@ -285,13 +267,51 @@ module SCHmiExport
     pair
   end
 
-  # ---------- export pe pasi + fereastra ----------
+  # ---------- export pe pasi ----------
 
-  MODE_LABELS = { "tot" => "export complet", "obiecte" => "obiecte alese", "fundal" => "doar fundal" }.freeze
+  MODE_LABELS = { "tot" => "Export complet", "obiecte" => "Export selectie" }.freeze
+
+  # Pregateste exportul (fara sa schimbe nimic): setarile din fisier, scena,
+  # obiectele dinamice vizibile in scena. mode: "tot" | "obiecte" (selectia).
+  def self.build_job(model, cfg, mode)
+    scene = SceneView.for_export(model, cfg["scena"])
+    found = dynamic_objects(model, scene)
+    raise found[:errors].join("\n") unless found[:errors].empty?
+    targets = found[:targets]
+    notes = []
+    refa = []
+    if mode == "obiecte"
+      refa = targets.select { |t| in_selection?(model, t[:path]) }.map { |t| t[:name] }
+      skipped = find_all(model.entities).select do |o|
+        dynamic?(o[:inst]) && in_selection?(model, o[:path]) && !scene.path_visible?(o[:path])
+      end
+      unless skipped.empty?
+        names = skipped.map { |o| o[:name].empty? ? "(fara nume)" : o[:name] }.uniq
+        notes << "Sarite, nu se vad in scena '#{scene.name}': #{names.join(', ')}"
+      end
+    end
+    Job.new(cfg, targets, scene, mode, refa, notes)
+  end
+
+  def self.short_list(names, max = 12)
+    names.size > max ? "#{names.first(max).join(', ')} ... (+#{names.size - max})" : names.join(', ')
+  end
+
+  def self.confirm_text(job)
+    lines = ["#{MODE_LABELS[job.mode]}", "",
+             "Scena: #{job.scene_name}", "Folder: #{job.out_dir}",
+             "Obiecte dinamice in scena: #{job.target_count}",
+             "De randat: #{job.plan[:render].size}#{job.plan[:render].empty? ? '' : " (#{short_list(job.plan[:render])})"}",
+             "Fundal: #{job.plan[:bg] ? 'da' : 'nu'}"]
+    lines << "Se sterg fisierele pentru: #{short_list(job.plan[:remove])}" unless job.plan[:remove].empty?
+    lines += [""] + job.log unless job.log.empty?
+    lines << "" << "Pornesc?"
+    lines.join("\n")
+  end
 
   def self.result_message(job)
-    msg = "Gata (#{MODE_LABELS[job.mode]}): #{job.plan[:bg] ? 'fundal refacut, ' : ''}#{job.rendered} obiecte refacute; " \
-          "in export sunt #{job.rows.map { |r| r['obiect'] }.uniq.size} obiecte.\n#{job.out_dir}"
+    msg = "Gata (#{MODE_LABELS[job.mode]}, scena #{job.scene_name}): #{job.plan[:bg] ? 'fundal refacut, ' : ''}" \
+          "#{job.rendered} obiecte refacute; in export sunt #{job.rows.map { |r| r['obiect'] }.uniq.size} obiecte.\n#{job.out_dir}"
     msg += "\n\n" + job.log.join("\n") unless job.log.empty?
     msg
   end
@@ -305,19 +325,34 @@ module SCHmiExport
   end
 
   def self.js_progress(done, total, label)
+    Sketchup.status_text = "HMI Export: pas #{[done + 1, total].min} / #{total} - #{label}"
     js("progress(#{done}, #{total}, #{JSON.generate(label)})")
   end
 
-  def self.start_export(cfg, mode = "tot", refa = [])
+  def self.report_error(e)
+    js("running(false)")
+    js_message("Eroare: #{e.message}", "err")
+    UI.messagebox("HMI Export: #{e.message}") unless @dialog&.visible?
+    puts "[HMI Export] #{e.class}: #{e.message}\n#{e.backtrace.first(5).join("\n")}"
+  end
+
+  # Setarile se citesc din fisier la fiecare export, nu din fereastra.
+  def self.start_export(mode)
     if @job && !@job.finished?
-      js_message("Un export ruleaza deja.", "err")
+      UI.messagebox("Un export ruleaza deja.")
       return
     end
-    @job = Job.new(cfg, mode, refa)
+    model = Sketchup.active_model
+    ensure_migrated(model)
+    job = build_job(model, load_config, mode)
+    return unless UI.messagebox(confirm_text(job), MB_OKCANCEL) == IDOK
+    @job = job
     @cancel = false
     js("running(true)")
     js_progress(0, @job.total, @job.next_label)
     schedule_step
+  rescue StandardError => e
+    report_error(e)
   end
 
   def self.schedule_step
@@ -330,6 +365,7 @@ module SCHmiExport
     if @cancel
       job.cancel!
       @job = nil
+      Sketchup.status_text = ""
       js("running(false)")
       js_message("Export oprit. Imaginile deja scrise au ramas in folder.", "err")
       return
@@ -337,10 +373,10 @@ module SCHmiExport
     job.step!
     if job.finished?
       @job = nil
+      Sketchup.status_text = ""
       js("running(false)")
       js_progress(job.total, job.total, "Gata")
       js_message(result_message(job), "ok")
-      js_last_export(job.out_dir)
       UI.messagebox(result_message(job)) unless @dialog&.visible?
     else
       js_progress(job.done, job.total, job.next_label)
@@ -348,36 +384,150 @@ module SCHmiExport
     end
   rescue StandardError => e
     @job = nil
-    js("running(false)")
-    js_message("Eroare: #{e.message}", "err")
-    UI.messagebox("HMI Export: #{e.message}") unless @dialog&.visible?
-    puts "[HMI Export] #{e.class}: #{e.message}\n#{e.backtrace.first(5).join("\n")}"
+    Sketchup.status_text = ""
+    report_error(e)
   end
 
-  def self.last_export_info(cfg)
-    dir = Logic.output_dir(cfg["folder"], Sketchup.active_model.title)
-    m = read_manifest(dir)
-    m ? { "data" => m["data"], "obiecte" => m["obiecte"].keys, "folder" => dir } : { "obiecte" => [], "folder" => dir }
-  rescue StandardError
-    { "obiecte" => [] }
+  # ---------- marcare, vizualizare ----------
+
+  def self.type_keys
+    stari = begin
+      load_config["stari"]
+    rescue StandardError
+      Logic::DEFAULT_CONFIG["stari"]
+    end
+    stari.keys + [Logic::FARA_STARI]
   end
 
-  def self.js_last_export(_dir)
-    js("lastExport(#{JSON.generate(last_export_info(@cfg || Logic::DEFAULT_CONFIG))})")
+  def self.type_label(tip)
+    tip == Logic::FARA_STARI ? "fara stari" : tip
   end
 
-  def self.js_objects(cfg)
-    js("loadObjects(#{JSON.generate(object_rows(Sketchup.active_model, cfg['stari']))}, #{JSON.generate(last_export_info(cfg))})")
+  def self.selected_instances(model)
+    model.selection.to_a.select { |e| e.is_a?(Sketchup::Group) || e.is_a?(Sketchup::ComponentInstance) }
   end
 
-  def self.dialog_data(cfg)
+  def self.mark_selected(tip)
+    model = Sketchup.active_model
+    insts = selected_instances(model)
+    return if insts.empty?
+    ensure_migrated(model)
+    set_mark(model, insts, tip)
+    unnamed = insts.count { |i| i.name.to_s.strip.empty? }
+    if tip && unnamed > 0
+      UI.messagebox("#{unnamed} din obiectele marcate nu au nume de instanta (Entity Info -> Instance). " \
+                    "Da-le nume inainte de export; din nume iese numele fisierului.")
+    end
+  end
+
+  def self.context_menu(menu)
+    model = Sketchup.active_model
+    insts = selected_instances(model)
+    return if insts.empty?
+    sub = menu.add_submenu("HMI")
+    if insts.size == 1
+      m = mark_of(insts[0])
+      status = m[:dinamic] ? "Stare: \u2713 Dinamic (#{type_label(m[:tip])})" : "Stare: static"
+      current = m[:dinamic] ? m[:tip] : nil
+    else
+      n = insts.count { |i| dynamic?(i) }
+      status = "Stare: #{insts.size} obiecte selectate, #{n} dinamice"
+      current = nil
+    end
+    item = sub.add_item(status) {}
+    sub.set_validation_proc(item) { MF_GRAYED }
+    sub.add_separator
+    dyn = sub.add_submenu("Dinamic")
+    type_keys.each do |k|
+      it = dyn.add_item(type_label(k)) { mark_selected(k) }
+      dyn.set_validation_proc(it) { current == k ? MF_CHECKED : MF_ENABLED }
+    end
+    sub.add_item("Static") { mark_selected(nil) }
+  end
+
+  # Obiectele dinamice vizibile acum (vederea curenta), pentru afisare.
+  def self.visible_dynamics(model)
+    view = CurrentView.new
+    find_all(model.entities).select { |o| dynamic?(o[:inst]) && view.path_visible?(o[:path]) }
+  end
+
+  def self.show_dynamics
+    model = Sketchup.active_model
+    list = visible_dynamics(model)
+    dups = Logic.duplicate_names(list.map { |o| o[:name] }.reject(&:empty?))
+    keys = type_keys
+    items = list.map do |o|
+      tip = mark_of(o[:inst])[:tip]
+      bad = o[:name].empty? || dups.include?(o[:name])
+      { name: o[:name].empty? ? "(fara nume)" : o[:name], tip: type_label(tip), corners: world_corners(o[:path]),
+        color: bad ? ShowTool::BAD_COLOR : ShowTool::PALETTE[(keys.index(tip) || keys.size) % ShowTool::PALETTE.size], bad: bad }
+    end
+    model.select_tool(ShowTool.new(items))
+  end
+
+  def self.select_dynamics
+    model = Sketchup.active_model
+    list = visible_dynamics(model).map { |o| o[:inst] }.uniq
+    model.selection.clear
+    model.selection.add(list) unless list.empty?
+    Sketchup.status_text = "HMI: #{list.size} obiecte dinamice vizibile selectate"
+  end
+
+  # Cele 8 colturi ale obiectului, in coordonate lume.
+  def self.world_corners(path)
+    tr = path.inject(Geom::Transformation.new) { |m, i| m * i.transformation }
+    bb = path.last.definition.bounds
+    (0..7).map { |k| bb.corner(k).transform(tr) }
+  end
+
+  # ---------- fereastra (setari + lista de control) ----------
+
+  def self.config_mtime
+    File.exist?(Logic::CONFIG_PATH) ? File.mtime(Logic::CONFIG_PATH).to_f : 0.0
+  end
+
+  # Toate obiectele dinamice (oricare ar fi vizibilitatea), pentru lista.
+  def self.dynamic_rows(model)
+    view = CurrentView.new
+    find_all(model.entities).select { |o| dynamic?(o[:inst]) }.map do |o|
+      { "key" => o[:key], "nume" => o[:name], "tip" => mark_of(o[:inst])[:tip],
+        "cale" => path_text(o[:path]), "vizibil" => view.path_visible?(o[:path]) }
+    end
+  end
+
+  def self.js_load
+    cfg = load_config
     model = Sketchup.active_model
     data = cfg.reject { |k, _| k == "stari" }.merge("rows" => Logic.stari_to_rows(cfg["stari"]))
-    [data, model.pages.map(&:name), model.styles.map(&:name)]
+    js("load(#{JSON.generate(data)}, #{JSON.generate(model.pages.map(&:name))}, " \
+       "#{JSON.generate(model.styles.map(&:name))}, #{JSON.generate(config_mtime)})")
+    js("loadObjects(#{JSON.generate(dynamic_rows(model))})")
+  rescue StandardError => e
+    js_message("#{e.message}", "err")
   end
 
+  # Tipurile schimbate in lista (un pas de Undo).
+  def self.save_types(model, items)
+    byKey = find_all(model.entities).map { |o| [o[:key], o[:inst]] }.to_h
+    changes = items.map { |it| [byKey[it["key"]], it["tip"].to_s] }
+                   .select { |i, tip| i && dynamic?(i) && !tip.empty? && mark_of(i)[:tip] != tip }
+    return 0 if changes.empty?
+    model.start_operation("HMI: tip obiecte", true)
+    changes.each { |i, tip| i.set_attribute(Logic::ATTR_DICT, "tip", tip) }
+    model.commit_operation
+    changes.size
+  end
+
+  # Salveaza setarile si tipurile. Daca fisierul s-a schimbat de cand a fost
+  # incarcat in fereastra, nu-l suprascrie: reincarca si cere confirmare.
   def self.run_action(action, data)
-    values = data.reject { |k, _| %w[rows obiecte refa].include?(k) }.merge("stari" => Logic.rows_to_stari(data["rows"] || []))
+    if (data["mtime"].to_f - config_mtime).abs > 0.001
+      js_load
+      js_message("hmi_export.json s-a schimbat de cand ai deschis fereastra; am reincarcat setarile din fisier. " \
+                 "Verifica si apasa din nou.", "err")
+      return
+    end
+    values = data.reject { |k, _| %w[rows obiecte mtime].include?(k) }.merge("stari" => Logic.rows_to_stari(data["rows"] || []))
     cfg, errors = Logic.merge_config(values)
     unless errors.empty?
       js_message("Nu am salvat:\n- #{errors.join("\n- ")}", "err")
@@ -385,70 +535,45 @@ module SCHmiExport
     end
     FileUtils.mkdir_p(File.dirname(Logic::CONFIG_PATH))
     File.write(Logic::CONFIG_PATH, JSON.pretty_generate(cfg))
-    @cfg = cfg
     model = Sketchup.active_model
-    save_object_flags(model, data["obiecte"] || [])
+    ensure_migrated(model)
+    save_types(model, data["obiecte"] || [])
+    js_load
     if MODE_LABELS.key?(action)
-      byKey = find_named(model.entities).map { |o| [o[:key], o[:name]] }.to_h
-      refa = Array(data["refa"]).map { |k| byKey[k] }.compact
-      start_export(cfg, action, refa)
+      start_export(action)
     else
       js_message("Salvat.", "ok")
-      js_objects(cfg)
     end
   end
 
-  # export_now: porneste exportul complet imediat ce fereastra e gata (meniul Export).
-  def self.show_settings(export_now = false)
+  def self.show_settings
     if @dialog&.visible?
       @dialog.bring_to_front
-      start_export(load_config) if export_now
+      js_load
       return
     end
     @dialog = UI::HtmlDialog.new(dialog_title: "HMI Export", preferences_key: "SCHmiExport.settings",
                                  width: 760, height: 820, resizable: true, style: UI::HtmlDialog::STYLE_DIALOG)
     @dialog.set_file(File.join(__dir__, "settings.html"))
     @dialog.add_action_callback("ready") do |_ctx|
-      begin
-        cfg = load_config
-        ok = true
-      rescue StandardError => e
-        js_message("#{e.message}\nAm incarcat valorile implicite.", "err")
-        cfg = Logic::DEFAULT_CONFIG
-        ok = false
-      end
-      @cfg = cfg
-      args = dialog_data(cfg).map { |a| JSON.generate(a) }.join(", ")
-      @dialog.execute_script("load(#{args})")
-      js_objects(cfg)
-      if @job && !@job.finished?
-        js("running(true)")
-      elsif export_now && ok
-        export_now = false
-        begin
-          start_export(cfg)
-        rescue StandardError => e
-          js_message("Eroare: #{e.message}", "err")
-        end
-      end
+      js_load
+      js("running(true)") if @job && !@job.finished?
     end
     @dialog.add_action_callback("submit") do |_ctx, action, json|
       begin
         run_action(action, JSON.parse(json))
       rescue StandardError => e
-        js("running(false)")
-        js_message("Eroare: #{e.message}", "err")
-        puts "[HMI Export] #{e.class}: #{e.message}\n#{e.backtrace.first(5).join("\n")}"
+        report_error(e)
       end
     end
-    @dialog.add_action_callback("refresh") { |_ctx| js_objects(@cfg || Logic::DEFAULT_CONFIG) }
+    @dialog.add_action_callback("refresh") { |_ctx| js_load }
     @dialog.add_action_callback("pick") do |_ctx, key|
-      note = select_key(Sketchup.active_model, key)
-      js_message(note || "", "")
-    end
-    @dialog.add_action_callback("selkeys") do |_ctx, which|
-      keys = selection_keys(Sketchup.active_model, which == "export")
-      js("applySelection(#{JSON.generate(which)}, #{JSON.generate(keys)})")
+      model = Sketchup.active_model
+      o = find_all(model.entities).find { |x| x[:key] == key }
+      if o
+        model.selection.clear
+        model.selection.add(o[:inst])
+      end
     end
     @dialog.add_action_callback("cancel") { |_ctx| @cancel = true }
     @dialog.add_action_callback("close") { |_ctx| @dialog.close }
@@ -457,8 +582,14 @@ module SCHmiExport
 
   unless file_loaded?(__FILE__)
     menu = UI.menu("Plugins").add_submenu("HMI Export")
-    menu.add_item("Export complet") { show_settings(true) }
-    menu.add_item("Obiecte si setari...") { show_settings }
+    menu.add_item("Export complet") { start_export("tot") }
+    menu.add_item("Export selectie") { start_export("obiecte") }
+    menu.add_separator
+    menu.add_item("Arata dinamicele") { show_dynamics }
+    menu.add_item("Selecteaza toate dinamicele") { select_dynamics }
+    menu.add_separator
+    menu.add_item("Setari...") { show_settings }
+    UI.add_context_menu_handler { |m| context_menu(m) }
     file_loaded(__FILE__)
   end
 end

@@ -19,7 +19,7 @@ module SCHmiExport
       "scena" => "HMI",
       "latime" => 1536,
       "inaltime" => 864,
-      "folder" => "C:/Claude/HMI/{model}",
+      "folder" => "C:/Claude/HMI/{model}/{scena}",
       "fundal_transparent" => true,
       "margine_px" => 2,
       "supersampling" => 2,
@@ -172,26 +172,60 @@ module SCHmiExport
         old = prev ? prev["obiecte"].keys : []
         return { bg: true, render: names, remove: old - names, notes: [] }
       end
-      raise "Nu exista export anterior in folder; fa intai un export complet." unless prev
+      raise "Nu exista export anterior pentru aceasta scena; fa intai Export complet." unless prev
       old = prev["obiecte"]
       added = names - old.keys
       removed = old.keys - names
-      changed = names.select { |n| old[n] && old[n]["tip"] != current[n] }
-      notes = []
-      render = []
-      if mode == "obiecte"
-        unknown = refa - names
-        notes << "Nu sunt bifate la Export, ignorate: #{unknown.join(', ')}" unless unknown.empty?
-        render = refa & names
+      unless (added + removed).empty?
+        msg = ["Lista obiectelor dinamice din scena s-a schimbat fata de ultimul export:"]
+        msg << "noi: #{added.join(', ')}" unless added.empty?
+        msg << "scoase: #{removed.join(', ')}" unless removed.empty?
+        msg << "Fa Export complet (fundalul trebuie refacut)."
+        raise msg.join("\n")
       end
-      notes << "Obiecte noi in export: #{added.join(', ')}" unless added.empty?
-      notes << "Scoase din export: #{removed.join(', ')}" unless removed.empty?
-      notes << "Tip de stari schimbat: #{changed.join(', ')}" unless changed.empty?
-      notes << "Fundalul se reface, pentru ca s-a schimbat lista de obiecte." if mode == "obiecte" && !(added + removed).empty?
-      render = names & (render | added | changed)
-      bg = mode == "fundal" || !(added + removed).empty?
-      raise "Nimic de exportat: bifeaza la Modifica obiectele schimbate." if !bg && render.empty?
-      { bg: bg, render: render, remove: removed, notes: notes }
+      changed = names.select { |n| old[n]["tip"] != current[n] }
+      notes = []
+      notes << "Tip de stari schimbat, refacute si ele: #{(changed - refa).join(', ')}" unless (changed - refa).empty?
+      render = names & (refa | changed)
+      raise "Selectia nu contine obiecte dinamice din scena." if render.empty?
+      { bg: false, render: render, remove: [], notes: notes }
+    end
+
+    # Starea de marcare a unui obiect din atributele lui (dictionar SC_HMI).
+    # "dinamic" (true/false) e formatul 0.9; fara el se citesc atributele vechi:
+    # export_bak = true -> dinamic (inainte de export, care e false pe acelea),
+    # export = true -> dinamic, altfel static.
+    def self.mark_state(attrs)
+      tip = attrs["tip"].to_s.empty? ? "implicit" : attrs["tip"].to_s
+      dyn = if [true, false].include?(attrs["dinamic"]) then attrs["dinamic"]
+            elsif attrs["export_bak"] == true then true
+            elsif attrs["export"] == true then true
+            else false
+            end
+      { dinamic: dyn, tip: tip }
+    end
+
+    LEGACY_KEYS = %w[export export_bak].freeze
+
+    # Conversia la formatul 0.9: nil daca nu e nimic de schimbat, altfel
+    # {dinamic:, tip:, delete: [chei vechi de sters]}.
+    def self.migrate_marks(attrs)
+      legacy = LEGACY_KEYS.select { |k| attrs.key?(k) }
+      return nil if legacy.empty?
+      st = mark_state(attrs)
+      { dinamic: st[:dinamic], tip: st[:tip], delete: legacy }
+    end
+
+    # Vizibilitatea unui tag intr-o scena: Page#layers da tag-urile care NU au
+    # vizibilitatea implicita in scena; implicit = ascuns daca are
+    # LAYER_HIDDEN_BY_DEFAULT, altfel vizibil.
+    def self.layer_visible_in_page(listed, hidden_by_default)
+      listed ? hidden_by_default : !hidden_by_default
+    end
+
+    # Numele care apar de mai multe ori (dupa numele de fisier, fara majuscule).
+    def self.duplicate_names(names)
+      names.group_by { |n| file_base(n).downcase }.values.select { |g| g.size > 1 }.flatten.uniq
     end
 
     # Pentru tabelul din fereastra: stari -> randuri [{tip, nume, culoare}] si inapoi.
@@ -212,8 +246,9 @@ module SCHmiExport
       out
     end
 
-    def self.output_dir(pattern, model_title)
+    def self.output_dir(pattern, model_title, scene = "")
       pattern.to_s.gsub("{model}", safe_file_name(model_title.to_s.empty? ? "model" : model_title))
+             .gsub("{scena}", safe_file_name(scene.to_s.empty? ? "scena" : scene))
     end
 
     def self.normalize_path(path)

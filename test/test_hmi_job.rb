@@ -31,6 +31,19 @@ end
 module Sketchup
   class Drawingelement
     attr_reader :hidden, :material
+    attr_writer :layer
+
+    def layer
+      @layer || Sketchup.model&.layer0
+    end
+
+    def hidden?
+      @hidden ? true : false
+    end
+
+    def valid?
+      true
+    end
 
     def hidden=(v)
       Sketchup.model&.record(self, :@hidden, @hidden)
@@ -78,6 +91,14 @@ module Sketchup
 
     def set_attribute(dict, key, value)
       (@attrs[dict] ||= {})[key] = value
+    end
+
+    def attribute_dictionary(dict)
+      @attrs[dict] ? @attrs[dict].dup : nil
+    end
+
+    def delete_attribute(dict, key)
+      (@attrs[dict] || {}).delete(key)
     end
 
     def transformation
@@ -139,13 +160,122 @@ module Sketchup
     end
   end
 
-  class Pages
-    include Enumerable
-    def [](_n)
-      nil
+  class LayerFolder
+    attr_accessor :name, :folder, :folders
+    attr_reader :visible
+
+    def initialize(name, folder = nil)
+      @name = name
+      @folder = folder
+      @folders = []
+      @visible = true
+      folder.folders << self if folder
     end
 
-    def each; end
+    def visible?
+      @visible
+    end
+
+    # Necontorizat de Undo (cazul cel mai rau): extensia trebuie sa-l puna la loc singura.
+    def visible=(v)
+      @visible = v
+    end
+
+    def valid?
+      true
+    end
+  end
+
+  class Layer
+    LAYER_HIDDEN_BY_DEFAULT = 0x0010
+    attr_accessor :name, :folder, :page_behavior
+    attr_reader :visible
+
+    def initialize(name, folder = nil)
+      @name = name
+      @folder = folder
+      @visible = true
+      @page_behavior = 0
+    end
+
+    def visible?
+      @visible
+    end
+
+    # Necontorizat de Undo (cazul cel mai rau): extensia trebuie sa-l puna la loc singura.
+    def visible=(v)
+      @visible = v
+    end
+
+    def valid?
+      true
+    end
+  end
+
+  class Layers
+    include Enumerable
+    attr_reader :folders
+
+    def initialize(list)
+      @list = list
+      @folders = []
+    end
+
+    def each(&b)
+      @list.each(&b)
+    end
+
+    def <<(l)
+      @list << l
+    end
+  end
+
+  # Scena: camera, tag-uri cu vizibilitate diferita de cea implicita (layers),
+  # foldere ascunse, obiecte ascunse (hidden_set) daca use_hidden_objects.
+  class Page
+    attr_accessor :name, :camera, :layers, :layer_folders, :hidden_set
+    attr_writer :use_hidden_layers, :use_hidden_objects
+
+    def initialize(name, camera)
+      @name = name
+      @camera = camera
+      @layers = []
+      @layer_folders = []
+      @hidden_set = []
+      @use_hidden_layers = true
+      @use_hidden_objects = false
+    end
+
+    def use_hidden_layers?
+      @use_hidden_layers
+    end
+
+    def use_hidden_objects?
+      @use_hidden_objects
+    end
+
+    def get_drawingelement_visibility(e)
+      !@hidden_set.any? { |x| x.equal?(e) }
+    end
+  end
+
+  class Pages
+    include Enumerable
+    def initialize
+      @list = []
+    end
+
+    def <<(p)
+      @list << p
+    end
+
+    def [](n)
+      @list.find { |p| p.name == n }
+    end
+
+    def each(&b)
+      @list.each(&b)
+    end
   end
 
   class Materials
@@ -191,9 +321,20 @@ module Sketchup
       f = w / @model.small_w
       bg = @model.rendering_options["BackgroundColor"].rgb
       px = Array.new(h) { Array.new(w, bg) }
+      layer_shown = lambda do |l|
+        next true if l.nil?
+        fo = l.folder
+        ok = l.visible?
+        while ok && fo
+          ok = fo.visible?
+          fo = fo.folder
+        end
+        ok
+      end
       draw = lambda do |ents|
         ents.each do |e|
           next if e.hidden
+          next unless layer_shown.call(e.layer)
           if e.rect
             x0, y0, x1, y1 = e.rect
             col = if !mask && ro["EdgeColorMode"] == 1 then ro["ForegroundColor"].rgb
@@ -231,10 +372,25 @@ module Sketchup
       @active_view = View.new(self)
       @title = "test"
       @undo = nil
+      @layer0 = Layer.new("Layer0")
+      @layers = Layers.new([@layer0])
+      @selection = []
     end
 
-    attr_reader :commits
+    attr_reader :commits, :layers, :layer0, :tool
     attr_accessor :selection
+
+    def select_tool(t)
+      @tool = t
+    end
+
+    def get_attribute(dict, key, default = nil)
+      ((@mattrs ||= {})[dict] || {}).fetch(key, default)
+    end
+
+    def set_attribute(dict, key, value)
+      ((@mattrs ||= {})[dict] ||= {})[key] = value
+    end
 
     def active_entities
       @entities
@@ -292,12 +448,45 @@ def file_loaded?(_f)
 end
 require_relative "../hmi_export/sc_hmi_export/main"
 
+MF_GRAYED = 1
+MF_CHECKED = 8
+MF_ENABLED = 0
+
+# Meniu contextual simulat: tine minte intrarile si blocurile lor.
+class FakeMenu
+  attr_reader :items, :subs, :procs
+  def initialize
+    @items = {}
+    @subs = {}
+    @procs = {}
+  end
+
+  def add_submenu(name)
+    @subs[name] = FakeMenu.new
+  end
+
+  def add_item(name, &blk)
+    @items[name] = blk
+    name
+  end
+
+  def set_validation_proc(item, &blk)
+    @procs[item] = blk
+  end
+
+  def add_separator; end
+end
+
 class TestHmiJob < Minitest::Test
   D = SCHmiExport::Logic::ATTR_DICT
 
   def mark(g, tip)
-    g.set_attribute(D, "export", true)
+    g.set_attribute(D, "dinamic", true)
     g.set_attribute(D, "tip", tip)
+  end
+
+  def unmark(g)
+    g.set_attribute(D, "dinamic", false)
   end
 
   def setup
@@ -315,6 +504,8 @@ class TestHmiJob < Minitest::Test
     @pipe = Sketchup::Group.new("", [16, 4, 22, 13])
     @model = Sketchup::Model.new([floor, @pump, box, @valve, @other, @pipe], 80)
     Sketchup.model = @model
+    @page = Sketchup::Page.new("HMI", Sketchup::Camera.new)
+    @model.pages << @page
     @cfg, errors = SCHmiExport::Logic.merge_config({ "latime" => 80, "inaltime" => 64, "supersampling" => 2,
                                                      "folder" => "C:/Claude/HMI/{model}", "stil" => "HMI_export" })
     assert_empty errors
@@ -330,7 +521,7 @@ class TestHmiJob < Minitest::Test
     origDir = SCHmiExport::Logic.method(:output_dir)
     origAllowed = SCHmiExport::Logic.method(:allowed_output?)
     dir = @dir
-    lsc.send(:define_method, :output_dir) { |_p, _t| dir }
+    lsc.send(:define_method, :output_dir) { |_p, _t, _s = nil| dir }
     lsc.send(:define_method, :allowed_output?) { |_p, _r = nil| true }
     yield
   ensure
@@ -338,9 +529,12 @@ class TestHmiJob < Minitest::Test
     lsc.send(:define_method, :allowed_output?, origAllowed)
   end
 
+  # refa = numele obiectelor selectate in SketchUp (pentru "obiecte").
   def run_job(mode = "tot", refa = [])
     with_out_dir do
-      job = SCHmiExport::Job.new(@cfg, mode, refa)
+      all = SCHmiExport.find_all(@model.entities)
+      @model.selection = all.select { |o| refa.include?(o[:name]) }.map { |o| o[:inst] }
+      job = SCHmiExport.build_job(@model, @cfg, mode)
       labels = []
       until job.finished?
         labels << job.next_label
@@ -446,7 +640,7 @@ class TestHmiJob < Minitest::Test
   def test_line_mode_cancel_restores_options
     @cfg = @cfg.merge("colorare_stari" => "linii")
     with_out_dir do
-      job = SCHmiExport::Job.new(@cfg)
+      job = SCHmiExport.build_job(@model, @cfg, "tot")
       5.times { job.step! } # pana dupa randarea starii run
       job.cancel!
     end
@@ -549,28 +743,6 @@ class TestHmiJob < Minitest::Test
     refute_nil bg
   end
 
-  def test_partial_after_list_change_redoes_background_and_removes_files
-    run_job
-    @valve.set_attribute(D, "export", false)
-    mark(@other, "-")
-    job, labels = run_job("obiecte", [])
-    assert_equal true, job.plan[:bg]
-    assert_includes labels, "Fundal: randare"
-    assert_includes labels, "cot nenumit: randare"
-    refute File.exist?(File.join(@dir, "2MV01.png"))
-    assert File.exist?(File.join(@dir, "cot_nenumit.png"))
-    refute(csv.any? { |l| l.start_with?("2MV01") })
-    assert(csv.any? { |l| l.start_with?("cot nenumit;;cot_nenumit.png") })
-  end
-
-  def test_type_change_replaces_state_files
-    run_job
-    mark(@lt, "-")
-    run_job("obiecte", [])
-    refute File.exist?(File.join(@dir, "1LT01_ok.png"))
-    assert File.exist?(File.join(@dir, "1LT01.png"))
-  end
-
   def test_partial_refused_when_frame_changed
     run_job
     @cfg = @cfg.merge("latime" => 96)
@@ -578,24 +750,56 @@ class TestHmiJob < Minitest::Test
     assert_includes e.message, "latimea"
   end
 
-  def test_partial_without_previous_export
-    e = assert_raises(RuntimeError) { run_job("fundal") }
-    assert_includes e.message, "export complet"
-  end
-
-  def test_background_only
+  def test_type_change_replaces_state_files
     run_job
-    job, labels = run_job("fundal")
-    assert_equal ["Fundal: randare", "Fundal: calcul transparenta", "pozitii.csv"], labels
-    assert_equal 0, job.rendered
-    assert_equal 6, csv.size - 1
+    mark(@lt, "-")
+    job, = run_job("obiecte", ["1.1SPZ1"])
+    assert_includes job.plan[:render], "1LT01" # tip schimbat: refacut si nesectat
+    refute File.exist?(File.join(@dir, "1LT01_ok.png"))
+    assert File.exist?(File.join(@dir, "1LT01.png"))
   end
 
-  def test_duplicate_and_nested_names
-    @other.instance_variable_set(:@name, "2MV01")
+  def test_selection_refused_when_dynamic_list_changed
+    run_job
+    unmark(@valve)
     mark(@other, "-")
-    assert_raises(RuntimeError) { run_job }
-    @other.instance_variable_set(:@name, "x")
+    e = assert_raises(RuntimeError) { run_job("obiecte", ["1.1SPZ1"]) }
+    assert_includes e.message, "noi: cot nenumit"
+    assert_includes e.message, "scoase: 2MV01"
+    # Export complet: sterge fisierele obiectului scos, adauga noul obiect
+    run_job
+    refute File.exist?(File.join(@dir, "2MV01.png"))
+    assert File.exist?(File.join(@dir, "cot_nenumit.png"))
+    assert(csv.any? { |l| l.start_with?("cot nenumit;;cot_nenumit.png") })
+  end
+
+  def test_static_mark_keeps_files_until_full_export
+    run_job
+    SCHmiExport.set_mark(@model, [@valve], nil)
+    assert File.exist?(File.join(@dir, "2MV01.png"))
+    run_job
+    refute File.exist?(File.join(@dir, "2MV01.png"))
+  end
+
+  def test_selection_without_previous_export
+    e = assert_raises(RuntimeError) { run_job("obiecte", ["1.1SPZ1"]) }
+    assert_includes e.message, "Export complet"
+  end
+
+  def test_selection_of_station_group_takes_objects_inside
+    run_job
+    box = @model.entities[2]
+    @model.selection = [box]
+    job = with_out_dir { SCHmiExport.build_job(@model, @cfg, "obiecte") }
+    assert_equal ["1LT01"], job.plan[:render]
+  end
+
+  def test_errors_duplicates_nested_unnamed
+    @other.instance_variable_set(:@name, "2mv01")
+    mark(@other, "-")
+    e = assert_raises(RuntimeError) { run_job }
+    assert_includes e.message, "duplicate"
+    unmark(@other)
     inner = Sketchup::Group.new("in", [1, 1, 2, 2])
     outer = Sketchup::Group.new("out", nil, [inner])
     mark(inner, "-")
@@ -603,46 +807,170 @@ class TestHmiJob < Minitest::Test
     @model.entities << outer
     e = assert_raises(RuntimeError) { run_job }
     assert_includes e.message, "interiorul"
+    unmark(outer)
+    nameless = Sketchup::Group.new("", [70, 1, 71, 2])
+    mark(nameless, "P")
+    @model.entities << nameless
+    e = assert_raises(RuntimeError) { run_job }
+    assert_includes e.message, "fara nume"
   end
 
-  def test_object_rows_and_flags
-    rows = SCHmiExport.object_rows(@model, @cfg["stari"])
+  # Scena: un tag ascuns in scena scoate obiectele de pe el (si din grupurile de
+  # pe el) din export, chiar daca acum tag-ul e vizibil.
+  def test_scene_tags_decide_what_is_exported
+    v5 = Sketchup::Layer.new("v5")
+    @model.layers << v5
+    @model.entities[2].layer = v5 # grupul care contine 1LT01
+    @page.layers = [v5] # ascuns in scena (implicit vizibil)
+    job, = run_job
+    refute_includes job.plan[:render], "1LT01"
+    refute(csv.any? { |l| l.start_with?("1LT01") })
+    assert_equal true, v5.visible? # pus la loc
+    # nici in fundal nu apare (tag ascuns in scena)
+    png = File.binread(File.join(@dir, "BG.png"))
+    w, = png.byteslice(16, 8).unpack("NN")
+    raw = Zlib::Inflate.inflate(png.byteslice(41, png.byteslice(33, 4).unpack1("N")))
+    assert_equal 0, raw.byteslice(4 * (w * 4 + 1) + 1 + 51 * 4, 4).unpack("C4")[3]
+  end
+
+  def test_scene_shows_tag_hidden_now_and_restores_it
+    v5 = Sketchup::Layer.new("v5")
+    @model.layers << v5
+    @valve.layer = v5
+    v5.visible = false # ascuns acum, dar vizibil in scena (nu e in page.layers)
+    job, = run_job
+    assert_includes job.plan[:render], "2MV01"
+    assert File.exist?(File.join(@dir, "2MV01.png"))
+    assert_equal false, v5.visible?
+  end
+
+  def test_scene_hidden_folder_and_hidden_objects
+    f = Sketchup::LayerFolder.new("v3")
+    @model.layers.folders << f
+    old = Sketchup::Layer.new("v3_tevi", f)
+    @model.layers << old
+    @pump.layer = old
+    @page.layer_folders = [f]
+    @page.use_hidden_objects = true
+    @page.hidden_set = [@valve]
+    job, = run_job
+    assert_equal ["1LT01"], job.plan[:render]
+    assert_equal true, f.visible?
+    refute @valve.hidden?
+  end
+
+  def test_scene_without_tags_or_missing_is_refused
+    @page.use_hidden_layers = false
+    e = assert_raises(RuntimeError) { run_job }
+    assert_includes e.message, "tag-urile"
+    @cfg = @cfg.merge("scena" => "Nu exista")
+    e = assert_raises(RuntimeError) { run_job }
+    assert_includes e.message, "nu exista"
+  end
+
+  def test_selection_skips_objects_not_visible_in_scene
+    run_job
+    v5 = Sketchup::Layer.new("v5")
+    @model.layers << v5
+    ghost = Sketchup::Group.new("V5_P1", [70, 1, 71, 2])
+    ghost.layer = v5
+    mark(ghost, "P")
+    @model.entities << ghost
+    @page.layers = [v5]
+    job, = run_job("obiecte", ["1.1SPZ1", "V5_P1"])
+    assert_equal ["1.1SPZ1"], job.plan[:render]
+    assert(job.log.any? { |l| l.include?("V5_P1") && l.include?("nu se vad") })
+  end
+
+  def test_migration_of_old_marks
+    old_bak = Sketchup::Group.new("V5_P2", [70, 1, 71, 2])
+    old_bak.set_attribute(D, "export_bak", true)
+    old_bak.set_attribute(D, "export", false)
+    old_bak.set_attribute(D, "tip", "P")
+    old_on = Sketchup::Group.new("v4_1.3PIT02", [72, 1, 73, 2])
+    old_on.set_attribute(D, "export", true)
+    old_on.set_attribute(D, "tip", "implicit")
+    old_off = Sketchup::Group.new("X", [74, 1, 75, 2])
+    old_off.set_attribute(D, "export", false)
+    old_off.set_attribute(D, "tip", "P")
+    @model.entities.concat([old_bak, old_on, old_off])
+    assert_equal true, SCHmiExport.dynamic?(old_bak) # citit corect si inainte de conversie
+    n = SCHmiExport.ensure_migrated(@model)
+    assert_equal 3, n
+    assert_equal({ "dinamic" => true, "tip" => "P" }, old_bak.attribute_dictionary(D))
+    assert_equal({ "dinamic" => true, "tip" => "implicit" }, old_on.attribute_dictionary(D))
+    assert_equal({ "tip" => "P", "dinamic" => false }, old_off.attribute_dictionary(D))
+    assert_equal 0, SCHmiExport.ensure_migrated(@model) # o singura data
+  end
+
+  def test_set_mark_and_dynamic_rows
+    SCHmiExport.set_mark(@model, [@other], "P")
+    assert SCHmiExport.dynamic?(@other)
+    rows = SCHmiExport.dynamic_rows(@model)
     assert_equal ["1.1SPZ1", "1LT01", "2MV01", "cot nenumit"], rows.map { |r| r["nume"] }
-    lt = rows.find { |r| r["nume"] == "1LT01" }
-    assert_equal "(fara nume)", lt["cale"]
-    other = rows.find { |r| r["nume"] == "cot nenumit" }
-    assert_equal false, other["export"]
-    assert_nil other["tip"]
-    n = SCHmiExport.save_object_flags(@model, [{ "key" => other["key"], "export" => true, "tip" => "P" },
-                                               { "key" => lt["key"], "export" => true, "tip" => "implicit" }])
+    assert_equal "(fara nume)", rows[1]["cale"]
+    n = SCHmiExport.save_types(@model, [{ "key" => rows[3]["key"], "tip" => "-" }, { "key" => rows[0]["key"], "tip" => "P" }])
     assert_equal 1, n
-    assert_equal "P", @other.get_attribute(D, "tip")
-    assert_equal 1, @model.commits
+    assert_equal "-", SCHmiExport.mark_of(@other)[:tip]
+    SCHmiExport.set_mark(@model, [@other], nil)
+    refute SCHmiExport.dynamic?(@other)
   end
 
-  def test_named_groups_with_named_children_are_not_listed
-    station = Sketchup::Group.new("SPZ01", nil, [@valve])
-    @model.entities[3] = station
-    names = SCHmiExport.object_rows(@model, @cfg["stari"]).map { |r| r["nume"] }
-    assert_includes names, "2MV01"
-    refute_includes names, "SPZ01"
-    mark(station, "-") # bifat dintr-o versiune veche: apare, ca sa poata fi debifat
-    assert_includes SCHmiExport.object_rows(@model, @cfg["stari"]).map { |r| r["nume"] }, "SPZ01"
+  def test_context_menu_marks_selection
+    @model.selection = [@other]
+    menu = FakeMenu.new
+    SCHmiExport.context_menu(menu)
+    hmi = menu.subs["HMI"]
+    assert_includes hmi.items.keys, "Static"
+    assert_equal MF_GRAYED, hmi.procs["Stare: static"].call
+    dyn = hmi.subs["Dinamic"]
+    assert_equal %w[P implicit fara\ stari], dyn.items.keys
+    dyn.items["P"].call
+    assert SCHmiExport.dynamic?(@other)
+    assert_equal "P", SCHmiExport.mark_of(@other)[:tip]
+    # meniul arata starea si bifa tipul curent
+    menu = FakeMenu.new
+    SCHmiExport.context_menu(menu)
+    hmi = menu.subs["HMI"]
+    assert_includes hmi.items.keys, "Stare: \u2713 Dinamic (P)"
+    assert_equal MF_CHECKED, hmi.subs["Dinamic"].procs["P"].call
+    hmi.items["Static"].call
+    refute SCHmiExport.dynamic?(@other)
+    # mai multe obiecte selectate
+    @model.selection = [@pump, @other]
+    menu = FakeMenu.new
+    SCHmiExport.context_menu(menu)
+    assert_includes menu.subs["HMI"].items.keys, "Stare: 2 obiecte selectate, 1 dinamice"
+    # nimic selectat -> niciun meniu
+    @model.selection = []
+    menu = FakeMenu.new
+    SCHmiExport.context_menu(menu)
+    assert_empty menu.subs
   end
 
-  def test_selection_keys
-    box = @model.entities[2]
-    @model.selection = [box, @valve]
-    rows = SCHmiExport.object_rows(@model, @cfg["stari"])
-    key = ->(n) { rows.find { |r| r["nume"] == n }["key"] }
-    assert_equal [key.call("2MV01")], SCHmiExport.selection_keys(@model, true)
-    assert_equal [key.call("1LT01"), key.call("2MV01")], SCHmiExport.selection_keys(@model, false)
+  def test_show_dynamics_items
+    v5 = Sketchup::Layer.new("v5")
+    @model.layers << v5
+    @valve.layer = v5
+    v5.visible = false # nevazut acum -> nu apare
+    @other.instance_variable_set(:@name, "1.1spz1")
+    mark(@other, "P") # duplicat (fara majuscule)
+    sc = SCHmiExport.singleton_class
+    orig = SCHmiExport.method(:world_corners)
+    sc.send(:define_method, :world_corners) { |_p| [] }
+    SCHmiExport.show_dynamics
+    items = @model.tool.instance_variable_get(:@items)
+    assert_equal ["1.1SPZ1", "1LT01", "1.1spz1"], items.map { |i| i[:name] }
+    assert_equal [true, false, true], items.map { |i| i[:bad] }
+    assert_equal SCHmiExport::ShowTool::BAD_COLOR, items[0][:color]
+  ensure
+    sc.send(:define_method, :world_corners, orig) if orig
   end
 
   def test_cancel_restores_model
     run_job
     with_out_dir do
-      job = SCHmiExport::Job.new(@cfg)
+      job = SCHmiExport.build_job(@model, @cfg, "tot")
       3.times { job.step! }
       job.cancel!
     end
@@ -653,6 +981,6 @@ class TestHmiJob < Minitest::Test
   def test_missing_style_fails_early
     run_job
     cfg, = SCHmiExport::Logic.merge_config(@cfg.merge("stil" => "Nu exista"))
-    with_out_dir { assert_raises(RuntimeError) { SCHmiExport::Job.new(cfg) } }
+    with_out_dir { assert_raises(RuntimeError) { SCHmiExport.build_job(@model, cfg, "tot") } }
   end
 end
