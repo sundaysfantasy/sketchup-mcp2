@@ -8,13 +8,13 @@ Exporta imagini PNG pentru ecrane HMI 3D (EasyBuilder): un fundal si cate o imag
 2. Extensions -> HMI Export -> Obiecte si setari... In tab-ul **Obiecte** apar toate grupurile si componentele cu nume, de la orice adancime:
    - **Export**: obiectul primeste imagini proprii si e scos din fundal. Ce nu e bifat ramane in fundal.
    - **Stari**: tipul din tabelul de stari, sau `(fara stari)` = o singura imagine in culorile din model. La bifare se propune tipul dupa primul grup de litere din nume care are rand in tabel (`1.1PIT01` -> `PIT`; `SP*` acopera `SPZ`, `SPK`).
-   - **Refa**: obiectele refacute la exportul partial.
-   - Click pe nume = selectie in model; `Export = selectia` / `Refa = selectia` iau obiectele din selectia SketchUp (Refa si din interiorul grupurilor selectate).
+   - **Modifica**: obiectele refacute la exportul partial.
+   - Click pe nume = selectie in model; `Export = selectia` / `Modifica = selectia` iau obiectele din selectia SketchUp (Modifica si din interiorul grupurilor selectate).
    - Bifele si tipurile se salveaza in model, ca atribute pe instante (dictionarul `SC_HMI`), deci merg cu fisierul .skp.
 3. Camera vine din scena setata (implicit `HMI`); daca scena lipseste, se foloseste camera curenta.
 4. Butoane de export:
    - **Export complet**: fundal si toate obiectele bifate.
-   - **Export obiecte bifate la Refa**: doar imaginile lor si randurile lor din `pozitii.csv`; restul fisierelor raman.
+   - **Export doar bifatele la Modifica**: doar imaginile lor si randurile lor din `pozitii.csv`; restul fisierelor raman.
    - **Export doar fundal**: dupa o modificare in model care nu e obiect bifat.
 
    La exportul partial: daca s-au schimbat camera, rezolutia, supersampling sau stilul fata de ultimul export, extensia refuza (pozitiile nu s-ar mai potrivi). Obiectele bifate sau debifate de la ultimul export si cele cu tip schimbat se refac automat, iar fundalul se reface cand se schimba lista. Fisierele obiectelor scoase din export se sterg.

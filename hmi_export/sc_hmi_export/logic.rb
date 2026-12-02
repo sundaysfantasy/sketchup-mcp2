@@ -190,7 +190,7 @@ module SCHmiExport
       notes << "Fundalul se reface, pentru ca s-a schimbat lista de obiecte." if mode == "obiecte" && !(added + removed).empty?
       render = names & (render | added | changed)
       bg = mode == "fundal" || !(added + removed).empty?
-      raise "Nimic de exportat: bifeaza la Refa obiectele modificate." if !bg && render.empty?
+      raise "Nimic de exportat: bifeaza la Modifica obiectele schimbate." if !bg && render.empty?
       { bg: bg, render: render, remove: removed, notes: notes }
     end
 

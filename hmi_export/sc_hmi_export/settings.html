@@ -49,17 +49,17 @@
     <label><input type="checkbox" id="onlyExp"> doar bifate</label>
     <button onclick="sketchup.refresh()">Reincarca lista</button>
     <button onclick="sketchup.selkeys('export')" title="Bifeaza la Export obiectele selectate in SketchUp">Export = selectia</button>
-    <button onclick="sketchup.selkeys('refa')" title="Bifeaza la Refa obiectele bifate la Export aflate in selectia din SketchUp (inclusiv in grupurile selectate)">Refa = selectia</button>
-    <button onclick="clearRefa()">Goleste Refa</button>
+    <button onclick="sketchup.selkeys('refa')" title="Bifeaza la Modifica obiectele bifate la Export aflate in selectia din SketchUp (inclusiv in grupurile selectate)">Modifica = selectia</button>
+    <button onclick="clearRefa()">Goleste Modifica</button>
   </div>
   <div id="objWrap">
   <table id="obj">
-    <thead><tr><th style="width:50px">Export</th><th style="width:40px">Refa</th><th>Nume</th><th style="width:150px">Stari</th><th>In interiorul</th></tr></thead>
+    <thead><tr><th style="width:50px">Export</th><th style="width:55px">Modifica</th><th>Nume</th><th style="width:150px">Stari</th><th>In interiorul</th></tr></thead>
     <tbody></tbody>
   </table>
   </div>
   <div class="hint" id="objInfo"></div>
-  <div class="hint">Export = obiectul are imagini proprii si e scos din fundal. Refa = obiectele refacute la "Export obiecte bifate la Refa". Click pe nume = il selecteaza in model.</div>
+  <div class="hint">Export = obiectul are imagini proprii si e scos din fundal. Modifica = obiectele refacute la "Export doar bifatele la Modifica"; celelalte raman neatinse. Click pe nume = il selecteaza in model.</div>
 </div>
 
 <div class="page" id="pSet">
@@ -98,7 +98,7 @@
 <div class="buttons">
   <button id="bSave" onclick="send('save')">Salveaza</button>
   <button id="bTot" onclick="send('tot')"><b>Export complet</b></button>
-  <button id="bObj" onclick="send('obiecte')">Export obiecte bifate la Refa</button>
+  <button id="bObj" onclick="send('obiecte')">Export doar bifatele la Modifica</button>
   <button id="bBg" onclick="send('fundal')">Export doar fundal</button>
   <button id="bCancel" onclick="sketchup.cancel()" style="display:none">Opreste exportul</button>
   <button onclick="sketchup.close()">Inchide</button>
@@ -180,7 +180,7 @@ function load(cfg, pages, styles) {
   renderObjects();
 }
 // Apelata din Ruby: lista obiectelor numite si ultimul export din folder.
-// Bifele Refa si modificarile nesalvate se pastreaza dupa cheie.
+// Bifele Modifica si modificarile nesalvate se pastreaza dupa cheie.
 function loadObjects(list, lastInfo) {
   var old = {};
   objects.forEach(function (o) { old[o.key] = o; });
@@ -238,7 +238,7 @@ function renderObjects() {
 }
 function updateCount() { lastExport(last); }
 function clearRefa() { objects.forEach(function (o) { o.refa = false; }); renderObjects(); }
-// Raspunsul la "Export = selectia" / "Refa = selectia".
+// Raspunsul la "Export = selectia" / "Modifica = selectia".
 function applySelection(which, keys) {
   var n = 0;
   objects.forEach(function (o) {
@@ -247,7 +247,7 @@ function applySelection(which, keys) {
     else if (o.export) { o.refa = true; n++; }
   });
   renderObjects(); updateCount();
-  message(n + (which === 'export' ? ' obiecte bifate la Export.' : ' obiecte bifate la Refa.') +
+  message(n + (which === 'export' ? ' obiecte bifate la Export.' : ' obiecte bifate la Modifica.') +
     (keys.length === 0 ? ' Nu e selectat niciun obiect cu nume.' : ''), '');
 }
 document.getElementById('filter').oninput = renderObjects;
