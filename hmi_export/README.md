@@ -5,7 +5,7 @@ Exporta imagini PNG pentru ecrane HMI 3D (EasyBuilder): un fundal si cate o imag
 ## Folosire
 
 1. Da nume de instanta obiectelor (Entity Info -> Instance), in orice conventie: `1.1PIT01`, `2MV01`, `HMI_P01`.
-2. Extensions -> HMI Export -> Obiecte si setari... In tab-ul **Obiecte** apar toate grupurile si componentele cu nume, de la orice adancime:
+2. Extensions -> HMI Export -> Obiecte si setari... In tab-ul **Obiecte** apar grupurile si componentele cu nume, de la orice adancime, mai putin cele care contin alte obiecte cu nume (statii, zone: raman in fundal):
    - **Export**: obiectul primeste imagini proprii si e scos din fundal. Ce nu e bifat ramane in fundal.
    - **Stari**: tipul din tabelul de stari, sau `(fara stari)` = o singura imagine in culorile din model. La bifare se propune tipul dupa primul grup de litere din nume care are rand in tabel (`1.1PIT01` -> `PIT`; `SP*` acopera `SPZ`, `SPK`).
    - **Modifica**: obiectele refacute la exportul partial.

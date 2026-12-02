@@ -620,6 +620,16 @@ class TestHmiJob < Minitest::Test
     assert_equal 1, @model.commits
   end
 
+  def test_named_groups_with_named_children_are_not_listed
+    station = Sketchup::Group.new("SPZ01", nil, [@valve])
+    @model.entities[3] = station
+    names = SCHmiExport.object_rows(@model, @cfg["stari"]).map { |r| r["nume"] }
+    assert_includes names, "2MV01"
+    refute_includes names, "SPZ01"
+    mark(station, "-") # bifat dintr-o versiune veche: apare, ca sa poata fi debifat
+    assert_includes SCHmiExport.object_rows(@model, @cfg["stari"]).map { |r| r["nume"] }, "SPZ01"
+  end
+
   def test_selection_keys
     box = @model.entities[2]
     @model.selection = [box, @valve]

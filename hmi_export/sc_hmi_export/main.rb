@@ -90,9 +90,14 @@ module SCHmiExport
   end
 
   # Randurile pentru lista din fereastra.
+  # Grupurile care contin alte obiecte cu nume (statii, zone) nu apar: ele
+  # raman in fundal. Apar doar daca sunt deja bifate, ca sa poata fi debifate.
   def self.object_rows(model, stari)
     keys = stari.keys
-    find_named(model.entities).map do |o|
+    all = find_named(model.entities)
+    containers = {}
+    all.each { |o| o[:path][0...-1].each { |i| containers[i.entityID] = true } }
+    all.reject { |o| containers[o[:inst].entityID] && !marked?(o[:inst]) }.map do |o|
       { "key" => o[:key], "nume" => o[:name], "cale" => o[:path][0...-1].map { |i| i.name.to_s.strip.empty? ? "(fara nume)" : i.name }.join(" / "),
         "export" => marked?(o[:inst]), "tip" => stored_type(o[:inst]), "sugestie" => Logic.suggest_type(o[:name], keys) }
     end
